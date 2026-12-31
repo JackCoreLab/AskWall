@@ -107,10 +107,12 @@ impl FilterAction {
 pub mod weight {
     /// Loopback permits (FW_WEIGHT_HIGHEST_IMPORTANT).
     pub const HIGHEST_IMPORTANT: u8 = 0x0F;
-    /// Explicit application blocks exclude enabled loopback by condition.
-    /// No other ALE permit may share this band.
+    /// Inbound application blocks exclude enabled loopback by condition.
     pub const APP_BLOCK: u8 = 0x0F;
-    /// Network control traffic at ALE. Stealth runs at separate layers.
+    /// CONNECT only. Ordinary local IPC wins at 15, but proxy destinations
+    /// have no loopback permit. All other CONNECT permits are below 14.
+    pub const APP_CONNECT_BLOCK: u8 = 0x0E;
+    /// Network control permits at RECV_ACCEPT only. Stealth uses other layers.
     pub const NETWORK_CONTROL: u8 = 0x0E;
     /// Stealth blocks + terminating callouts (FW_WEIGHT_HIGHEST).
     pub const HIGHEST: u8 = 0x0E;
@@ -425,6 +427,8 @@ mod tests {
         ] {
             assert!(APP_BLOCK > permit);
         }
+        assert!(HIGHEST_IMPORTANT > APP_CONNECT_BLOCK);
+        assert!(APP_CONNECT_BLOCK > RULE_BLOCKLIST);
         // Preserve the original precedence of control traffic over ordinary rules.
         assert!(NETWORK_CONTROL > rule_weight_band(RuleCategory::Blocklist, true));
     }

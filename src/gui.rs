@@ -49,6 +49,7 @@ pub mod startup;
 pub mod theme;
 pub mod toolbar;
 pub mod tray;
+mod trusted_update;
 pub mod update_check;
 pub mod uwp_enum;
 mod window_state;

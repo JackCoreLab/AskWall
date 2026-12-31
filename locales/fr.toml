@@ -20,6 +20,7 @@ exit = "&Quitter"
 
 # --- Menu Édition ---
 [edit]
+purge_missing = "Supprimer les entrées des fichiers manquants…"
 purge_unused = "Purger les apps &inutilisées"
 purge_timers = "Purger les &minuteries"
 clear_log = "&Effacer le journal"
@@ -71,6 +72,16 @@ packets_log = "Événements du pare-feu"
 
 # --- En-têtes de colonnes ---
 [column]
+local_address = "Adresse locale"
+local_host = "Hôte local"
+local_port = "Port local"
+remote_address = "Adresse distante"
+remote_host = "Hôte distant"
+remote_port = "Port distant"
+recent = "Activité récente"
+received = "Reçu"
+sent = "Envoyé"
+both = "Les deux"
 publisher = "Éditeur"
 app_version = "Version"
 app_kind = "Type"
@@ -98,6 +109,13 @@ index = "#"
 
 # --- En-têtes de groupes ---
 [group]
+install_folder = "Dossier d’installation"
+subfolder = "Sous-dossier %{path}"
+missing = "Fichiers manquants"
+mixed = "Accès partiel"
+components = "%{allowed}/%{count} autorisés"
+changed = "Appli modifiée"
+undecided = "En attente"
 blocked = "En attente · Règles par défaut"
 pending = "En attente"
 muted = "Indécis · Notifications désactivées"
@@ -145,6 +163,8 @@ settings = "Paramètres"
 
 # --- Barre d'état ---
 [status]
+no_missing = "Aucune entrée de fichier manquant à supprimer."
+missing_changed = "Une entrée ou un fichier a changé. Vérifiez à nouveau."
 selection_allowed = "Accès au réseau autorisé pour les %{count} éléments sélectionnés"
 selection_blocked = "Accès au réseau bloqué pour les %{count} éléments sélectionnés"
 host_connections = "Connexions de %{name} · Effacez la recherche pour tout afficher"
@@ -207,8 +227,8 @@ purged_apps = "%{count} app(s) inutilisée(s) purgée(s)."
 cleared_timers = "Autorisations temporaires révoquées : %{count}"
 skip_uac_enabled = "AskWall démarre sans invite UAC pour les administrateurs."
 skip_uac_disabled = "Les opérations d’administration nécessitent de nouveau une confirmation UAC."
-hash_drift_one = "Dérive de hash : %{name}"
-hash_drift_many = "Dérive de hash sur %{count} apps (voir le journal)"
+hash_drift_one = "%{name} a changé. Vérifiez son accès au réseau."
+hash_drift_many = "%{count} applications ont changé. Vérifiez leur accès au réseau."
 filters_removed = "%{filters} filtre(s) supprimé(s), %{sublayers} sous-couche(s) effacée(s)."
 filters_installed = "%{added} filtre(s) installé(s), %{skipped} ignoré(s)."
 tray_blocked = "AskWall – bloqué : %{name}"
@@ -232,6 +252,7 @@ properties_signed = "AskWall – Propriétés (signé par %{signer})"
 
 # --- Messages des boîtes de dialogue ---
 [message]
+remove_missing = "Supprimer ces %{count} entrées et les décisions enregistrées ? Vous pouvez en retirer jusqu’à 10 à la fois. Aucun fichier ne sera supprimé."
 elevate_offer_body = "AskWall a besoin des droits d’administrateur pour gérer la protection, recevoir les événements réseau et afficher les demandes de connexion.\n\nRedémarrer AskWall en tant qu’administrateur maintenant ?"
 filter_update_failed = "Impossible d’appliquer la stratégie. Vérifiez l’état de la protection et les modifications en attente."
 update_available_body = "AskWall %{latest} est disponible (vous utilisez %{current}).\n\nOuvrir la page des releases dans votre navigateur ?"
@@ -260,6 +281,8 @@ blocked_notification = "Bloqué : %{app}"
 
 # --- Menu contextuel ---
 [context]
+expand = "Afficher les composants"
+collapse = "Masquer les composants"
 host_connections = "Voir les connexions de ce processus hôte"
 host_services = "Voir les services associés"
 host_allow = "Autoriser l’accès au réseau pour tout le processus hôte"
@@ -428,14 +451,14 @@ hint = "Double-cliquez sur un élément pour le modifier."
 group_connections = "Connexions"
 block_outbound = "Bloquer les connexions sortantes par défaut"
 block_inbound = "Bloquer les connexions entrantes par défaut"
-allow_loopback = "Autoriser les connexions internes à ce PC (bouclage)"
+allow_loopback = "Autoriser les communications locales hors proxys identifiés"
 allow_6to4 = "Autoriser les tunnels IPv6 (6to4) et la découverte des voisins"
 group_security = "Sécurité"
 stealth_mode = "Empêcher le balayage de ports (mode furtif)"
 boottime_filters = "Activer les filtres au démarrage"
 group_advanced = "Avancé"
 check_signatures = "Vérifier les signatures numériques des apps"
-use_hashes = "Utiliser les hashes de fichiers pour l'identification des apps"
+use_hashes = "Vérifier les changements, accès maintenu si mise à jour fiable de même signature"
 resolve_addresses = "Résoudre les adresses réseau"
 
 # --- Page Paramètres : Liste de blocage ---
@@ -484,6 +507,11 @@ close = "Fermer"
 
 # --- Dialogue de demande de connexion ---
 [rc_prompt]
+local_proxy = "Proxy local"
+group_header = "Autoriser les composants cochés à se connecter ?"
+component = "Composant"
+group_hint = "Le choix est enregistré pour les composants cochés. Les autres restent en attente."
+changed = "L’appli a changé. Autoriser à nouveau l’accès au réseau ?"
 path = "Chemin"
 publisher = "Éditeur"
 remote = "Adresse"

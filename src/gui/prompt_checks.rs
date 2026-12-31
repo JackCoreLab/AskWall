@@ -10,6 +10,7 @@ pub(super) fn decision_unchanged(current: &App, expected: &App) -> bool {
         && current.is_enabled == expected.is_enabled
         && current.is_silent == expected.is_silent
         && current.explicit_block == expected.explicit_block
+        && current.review_change == expected.review_change
         && current.timer == expected.timer
         && (expected.hash.is_none() || current.hash == expected.hash)
 }
@@ -29,6 +30,8 @@ mod tests {
             timestamp: 1,
             timer: 0,
             hash: None,
+            update_identity: None,
+            review_change: false,
             comment: None,
         }
     }

@@ -26,7 +26,8 @@ use windows::Win32::NetworkManagement::IpHelper::{
     MIB_TCPROW_LH, MIB_TCPROW_LH_0, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
     MIB_UDP6ROW_OWNER_PID, MIB_UDP6TABLE_OWNER_PID, MIB_UDPROW_OWNER_PID, MIB_UDPTABLE_OWNER_PID,
     SetPerTcp6ConnectionEStats, SetPerTcpConnectionEStats, TCP_ESTATS_DATA_ROD_v0,
-    TCP_ESTATS_DATA_RW_v0, TcpConnectionEstatsData, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
+    TCP_ESTATS_DATA_RW_v0, TCP_ESTATS_SYN_OPTS_ROS_v0, TcpConnectionEstatsData,
+    TcpConnectionEstatsSynOpts, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
 };
 use windows::Win32::NetworkManagement::IpHelper::{
     GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
@@ -49,30 +50,22 @@ pub struct Connection {
     /// Process name (basename of the .exe). Best-effort: PID 0
     /// (System) and PIDs we can't open are reported as "?".
     pub process: String,
-    /// Owning process id. Lets the Connections context menu resolve the
-    /// full image path on demand (Explore / Show-in-list) without paying
-    /// `process_full_path` per connection on every refresh (Fable #27).
+    /// Owning process id, resolved to an executable by the snapshot worker.
     pub pid: u32,
     pub local: Endpoint,
     pub remote: Endpoint,
     pub protocol: Protocol,
-    /// State string ("ESTABLISHED" / "LISTEN" / etc.). For UDP
-    /// (which has no connection state) this is empty.
+    pub direction: FlowDirection,
+    /// IP Helper state, empty for UDP bindings, RECENT for ETW observations.
     pub state: &'static str,
-    /// Live per-connection download rate in bytes/sec, sampled from
-    /// TCP ESTATS. Zero (and `has_stats == false`) for UDP,
-    /// listeners, and when ESTATS can't be enabled (see
-    /// [`TrafficMonitor`]). Mirrors upstream PR #2100.
+    /// Bytes per second from TCP ESTATS or an observed ETW interval.
     pub download_speed: u64,
     /// Live per-connection upload rate in bytes/sec (see
     /// `download_speed`).
     pub upload_speed: u64,
-    /// Cumulative bytes (down + up) observed on this connection since
-    /// amwall first sampled it. Reset when the connection closes.
+    /// Bytes observed on this connection, or in the latest interval for RECENT rows.
     pub total_bytes: u64,
-    /// True once ESTATS has produced at least one reading for this
-    /// connection. Drives whether the traffic columns render a value
-    /// or stay blank — upstream leaves them empty until initialized.
+    /// Unsampled rows keep blank traffic columns.
     pub has_stats: bool,
 }
 
@@ -156,7 +149,20 @@ pub struct Endpoint {
     pub port: u16,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FlowDirection {
+    #[default]
+    Unknown,
+    // TCP initiation, independent of the amount of data sent or received.
+    Outbound,
+    Inbound,
+    // UDP has no handshake. Only report the datagrams actually observed.
+    Sent,
+    Received,
+    Both,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Protocol {
     Tcp,
     Udp,
@@ -375,23 +381,21 @@ pub fn enumerate_with_traffic(monitor: &mut TrafficMonitor) -> Vec<Connection> {
 // in place each timer tick; amwall rebuilds a fresh `Vec<Connection>`
 // every tick, so the persistent piece — the previous byte counters each
 // rate is differenced against — lives here in `TrafficMonitor`, keyed by
-// the raw connection tuple. Everything is single-threaded on the UI
-// thread, so no interlocked access is needed (upstream's volatile/
-// _Interlocked* dance guards a background generator thread it doesn't
-// have here).
+// process, connection tuple and IPv6 scope on the snapshot worker.
 
 /// Identity of a TCP connection, built from the raw network-order MIB
 /// fields (no host-order round-tripping — the ESTATS row wants the same
 /// bytes the table hands us).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ConnKey {
-    V4 { la: u32, lp: u32, ra: u32, rp: u32 },
-    V6 { la: [u8; 16], lp: u32, ra: [u8; 16], rp: u32 },
+    V4 { pid: u32, la: u32, lp: u32, ra: u32, rp: u32 },
+    V6 { pid: u32, la: [u8; 16], lp: u32, ra: [u8; 16], rp: u32, local_scope: u32, remote_scope: u32 },
 }
 
 /// Rolling counters for one connection, carried across ticks.
 #[derive(Debug, Default, Clone, Copy)]
 struct ConnStat {
+    direction: FlowDirection,
     /// ESTATS data-path collection turned on for this connection.
     enabled: bool,
     /// At least one reading taken — until then we only have a baseline,
@@ -410,11 +414,37 @@ struct ConnStat {
 }
 
 impl ConnStat {
+    /// A successful SYN options query reports which endpoint opened
+    /// the connection. Data counters and port numbers cannot tell us this.
+    fn observe_direction(
+        &mut self,
+        state: MIB_TCP_STATE,
+        read: impl FnOnce(&mut [u8]) -> u32,
+    ) {
+        if state == MIB_TCP_STATE_SYN_SENT {
+            self.direction = FlowDirection::Outbound;
+        } else if state == MIB_TCP_STATE_ESTAB && self.direction == FlowDirection::Unknown {
+            // Use an initialized byte buffer including the struct's padding.
+            let mut opts = [0u8; std::mem::size_of::<TCP_ESTATS_SYN_OPTS_ROS_v0>()];
+            if read(&mut opts) == ESTATS_OK {
+                self.direction = if opts[std::mem::offset_of!(TCP_ESTATS_SYN_OPTS_ROS_v0, ActiveOpen)] != 0 {
+                    FlowDirection::Outbound
+                } else {
+                    FlowDirection::Inbound
+                };
+            }
+        }
+    }
+
     /// Fold one ESTATS reading in, mirroring upstream
     /// `_app_network_update_stats_values`: first reading only sets a
     /// baseline; later readings turn the byte delta over the elapsed
     /// wall-clock into a per-second rate and accumulate the total.
     fn update(&mut self, bytes_in: u64, bytes_out: u64, tick: u64) {
+        if bytes_in < self.last_bytes_in || bytes_out < self.last_bytes_out {
+            // A reused tuple must not inherit the old SYN direction or totals.
+            *self = Self { seen_gen: self.seen_gen, enabled: self.enabled, ..Default::default() };
+        }
         if !self.initialized {
             self.last_bytes_in = bytes_in;
             self.last_bytes_out = bytes_out;
@@ -426,13 +456,11 @@ impl ConnStat {
         if elapsed == 0 {
             return;
         }
-        // ESTATS counters are monotonic; guard against a counter reset
-        // (or a reused tuple) reading lower than last time.
-        let delta_in = bytes_in.saturating_sub(self.last_bytes_in);
+        let delta_in = bytes_in - self.last_bytes_in;
         self.download_total = self.download_total.saturating_add(delta_in);
         self.download_speed = delta_in.saturating_mul(1000) / elapsed;
 
-        let delta_out = bytes_out.saturating_sub(self.last_bytes_out);
+        let delta_out = bytes_out - self.last_bytes_out;
         self.upload_total = self.upload_total.saturating_add(delta_out);
         self.upload_speed = delta_out.saturating_mul(1000) / elapsed;
 
@@ -445,16 +473,14 @@ impl ConnStat {
 /// One connection's traffic snapshot handed back to the row builder.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TrafficSample {
+    pub direction: FlowDirection,
     pub download_speed: u64,
     pub upload_speed: u64,
     pub total_bytes: u64,
     pub has_stats: bool,
 }
 
-/// Persistent, cross-tick per-connection TCP traffic tracker. Owned by
-/// the window state and threaded into [`enumerate_with_traffic`]. Not
-/// `Send`/`Sync`-hostile — it holds only plain data — but it is meant to
-/// be driven from the single UI thread.
+/// Persistent TCP statistics owned by the network snapshot worker.
 #[derive(Debug)]
 pub struct TrafficMonitor {
     stats: std::collections::HashMap<ConnKey, ConnStat>,
@@ -500,6 +526,7 @@ impl TrafficMonitor {
 
     fn sample_tcp4(&mut self, r: &MIB_TCPROW_OWNER_PID) -> TrafficSample {
         let key = ConnKey::V4 {
+            pid: r.dwOwningPid,
             la: r.dwLocalAddr,
             lp: r.dwLocalPort,
             ra: r.dwRemoteAddr,
@@ -513,11 +540,23 @@ impl TrafficMonitor {
             dwRemoteAddr: r.dwRemoteAddr,
             dwRemotePort: r.dwRemotePort,
         };
-        self.sample(key, |stat, tick| unsafe { estats_read_v4(&row, stat, tick) })
+        self.sample(
+            key,
+            MIB_TCP_STATE(r.dwState as i32),
+            |opts| unsafe {
+                GetPerTcpConnectionEStats(
+                    &row, TcpConnectionEstatsSynOpts, None, 0, Some(opts), 0, None, 0,
+                )
+            },
+            |stat, tick| unsafe { estats_read_v4(&row, stat, tick) },
+        )
     }
 
     fn sample_tcp6(&mut self, r: &MIB_TCP6ROW_OWNER_PID) -> TrafficSample {
         let key = ConnKey::V6 {
+            pid: r.dwOwningPid,
+            local_scope: r.dwLocalScopeId,
+            remote_scope: r.dwRemoteScopeId,
             la: r.ucLocalAddr,
             lp: r.dwLocalPort,
             ra: r.ucRemoteAddr,
@@ -532,36 +571,37 @@ impl TrafficMonitor {
             dwRemoteScopeId: r.dwRemoteScopeId,
             dwRemotePort: r.dwRemotePort,
         };
-        self.sample(key, |stat, tick| unsafe { estats_read_v6(&row, stat, tick) })
+        self.sample(
+            key,
+            row.State,
+            |opts| unsafe {
+                GetPerTcp6ConnectionEStats(
+                    &row, TcpConnectionEstatsSynOpts, None, 0, Some(opts), 0, None, 0,
+                )
+            },
+            |stat, tick| unsafe { estats_read_v6(&row, stat, tick) },
+        )
     }
 
-    /// Shared body for both families: enable collection once, read the
-    /// byte counters, fold them into the stat, and hand back the snapshot.
-    /// `read` returns `false` when ESTATS gave no usable reading this tick
-    /// (collection not yet on, transient failure) — the stat still carries
-    /// whatever it accumulated before.
+    /// SYN options are read-only and independent of enabling byte collection.
     fn sample(
         &mut self,
         key: ConnKey,
+        state: MIB_TCP_STATE,
+        syn: impl FnOnce(&mut [u8]) -> u32,
         read: impl FnOnce(&mut ConnStat, u64) -> ReadOutcome,
     ) -> TrafficSample {
-        if !self.available {
-            return TrafficSample::default();
-        }
-        let cur_gen = self.generation;
         let stat = self.stats.entry(key).or_default();
-        stat.seen_gen = cur_gen;
-        let tick = unsafe { GetTickCount64() };
-        match read(stat, tick) {
-            ReadOutcome::Updated | ReadOutcome::NoReading => {}
-            ReadOutcome::AccessDenied => {
-                // Not elevated — give up globally for this session.
-                self.available = false;
-                return TrafficSample::default();
-            }
+        stat.seen_gen = self.generation;
+        stat.observe_direction(state, syn);
+        if self.available && matches!(read(stat, unsafe { GetTickCount64() }), ReadOutcome::AccessDenied) {
+            self.available = false;
         }
-        let stat = &self.stats[&key];
+        if !self.available {
+            return TrafficSample { direction: stat.direction, ..Default::default() };
+        }
         TrafficSample {
+            direction: stat.direction,
             download_speed: stat.download_speed,
             upload_speed: stat.upload_speed,
             total_bytes: stat.download_total.saturating_add(stat.upload_total),
@@ -813,6 +853,7 @@ fn read_tcp4(mut stats: Option<&mut TrafficMonitor>) -> Option<Vec<Connection>> 
             },
             protocol: Protocol::Tcp,
             state: tcp_state(r.dwState),
+            direction: s.direction,
             download_speed: s.download_speed,
             upload_speed: s.upload_speed,
             total_bytes: s.total_bytes,
@@ -875,6 +916,7 @@ fn read_tcp6(mut stats: Option<&mut TrafficMonitor>) -> Option<Vec<Connection>> 
             },
             protocol: Protocol::Tcp,
             state: tcp_state(r.dwState),
+            direction: s.direction,
             download_speed: s.download_speed,
             upload_speed: s.upload_speed,
             total_bytes: s.total_bytes,
@@ -935,6 +977,7 @@ fn read_udp4() -> Option<Vec<Connection>> {
                 port: 0,
             },
             protocol: Protocol::Udp,
+            direction: FlowDirection::Unknown,
             state: "",
             download_speed: 0,
             upload_speed: 0,
@@ -996,6 +1039,7 @@ fn read_udp6() -> Option<Vec<Connection>> {
                 port: 0,
             },
             protocol: Protocol::Udp,
+            direction: FlowDirection::Unknown,
             state: "",
             download_speed: 0,
             upload_speed: 0,
@@ -1093,11 +1137,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tcp_direction_needs_syn_evidence_and_stays_independent_of_transfer_rates() {
+        let mut stat = ConnStat::default();
+        stat.observe_direction(MIB_TCP_STATE_LISTEN, |_| panic!("listener has no peer"));
+        stat.observe_direction(MIB_TCP_STATE_ESTAB, |_| ESTATS_ACCESS_DENIED);
+        assert_eq!(stat.direction, FlowDirection::Unknown);
+        for active in [0, 1] {
+            let mut stat = ConnStat::default();
+            stat.observe_direction(MIB_TCP_STATE_ESTAB, |opts| {
+                opts[0] = active;
+                ESTATS_OK
+            });
+            stat.observe_direction(MIB_TCP_STATE_ESTAB, |_| panic!("already determined"));
+            stat.update(0, 0, 1_000);
+            stat.update(0, 500, 2_000);
+            let expected = if active == 1 { FlowDirection::Outbound } else { FlowDirection::Inbound };
+            assert_eq!(stat.direction, expected);
+        }
+    }
+
+    #[test]
     fn connection_highlight_requires_an_established_nonlocal_tcp_peer_not_a_rate() {
         let mut interfaces = std::collections::HashMap::new();
         let mut c = Connection {
             process: "example.exe".into(),
             pid: 42,
+            direction: FlowDirection::Unknown,
             protocol: Protocol::Tcp,
             state: "ESTABLISHED",
             local: Endpoint { ip: [192, 0, 2, 3].into(), port: 4040 },
@@ -1193,11 +1258,12 @@ mod tests {
 
     #[test]
     fn counter_regression_does_not_underflow() {
-        // A reused tuple / counter reset reading lower than before must
-        // clamp the delta to zero rather than wrap around u64.
         let mut s = ConnStat::default();
+        s.direction = FlowDirection::Inbound;
         s.update(10_000, 10_000, 10_000);
+        s.update(10_100, 10_100, 10_500);
         s.update(5, 5, 11_000);
+        assert_eq!(s.direction, FlowDirection::Unknown);
         assert_eq!(s.download_speed, 0);
         assert_eq!(s.upload_speed, 0);
         assert_eq!(s.download_total, 0);
@@ -1231,7 +1297,7 @@ mod tests {
     #[test]
     fn monitor_prunes_closed_connections() {
         let mut m = TrafficMonitor::new();
-        let k = ConnKey::V4 { la: 1, lp: 2, ra: 3, rp: 4 };
+        let k = ConnKey::V4 { pid: 7, la: 1, lp: 2, ra: 3, rp: 4 };
         // Pass 1: a connection is present.
         m.begin_pass();
         m.stats.entry(k).or_default().seen_gen = m.generation;

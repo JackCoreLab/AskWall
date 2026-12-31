@@ -131,6 +131,16 @@ impl ProfileKind {
     }
 }
 
+/// A verified executable baseline. The key binds the component path
+/// (only a single recognized version directory may vary), the
+/// leaf certificate and signed product/component fields. The fixed file
+/// version is separate so only a strict version increase can qualify.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateIdentity {
+    pub(crate) key: String,
+    pub(crate) version: u64,
+}
+
 /// `<apps><item ...>` entry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct App {
@@ -145,6 +155,9 @@ pub struct App {
     pub timestamp: i64,
     pub timer: i64,
     pub hash: Option<String>,
+    pub update_identity: Option<UpdateIdentity>,
+    /// Permission was withdrawn after an executable change. No access implied.
+    pub review_change: bool,
     pub comment: Option<String>,
 }
 
@@ -462,6 +475,8 @@ mod tests {
             timestamp: 0,
             timer: 0,
             hash: None,
+            update_identity: None,
+            review_change: false,
             comment: None,
         };
         let resolved = app.resolved_path().into_owned();

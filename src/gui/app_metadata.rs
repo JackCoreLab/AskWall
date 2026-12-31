@@ -1,5 +1,5 @@
-//! Display-only metadata. Neither registry strings nor version resources
-//! establish executable identity, trust, or permission to connect.
+//! Display metadata and low-level readers. Registry strings and version
+//! resources alone never establish identity, trust or permission to connect.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -13,6 +13,7 @@ use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     FILE_VER_GET_LOCALISED, FILE_VER_GET_NEUTRAL, GetDriveTypeW, GetFileVersionInfoExW, GetFileVersionInfoSizeExW,
     VS_FFI_SIGNATURE, VS_FIXEDFILEINFO, VerQueryValueW,
 };
@@ -21,6 +22,14 @@ use windows::Win32::System::Registry::{
     KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_SAM_FLAGS, RRF_NOEXPAND,
     RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
+use windows::Win32::UI::Shell::{FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86};
+
+/// A display group, never an executable identity or a scope for future grants.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct AppFamily {
+    pub root: PathBuf,
+    pub name: String,
+}
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct LocalMetadata {
@@ -28,6 +37,9 @@ pub struct LocalMetadata {
     pub publisher: String,
     pub version: String,
     pub kind: String,
+    pub family: Option<AppFamily>,
+    pub family_certificate: Option<String>,
+    pub missing: bool,
 }
 
 impl LocalMetadata {
@@ -44,6 +56,7 @@ struct VersionInfo {
     product: String,
     publisher: String,
     version: String,
+    fixed: String,
 }
 
 // The same uninstall record can be visible through both registry views.
@@ -55,6 +68,9 @@ type Index = HashMap<String, Option<(PathBuf, LocalMetadata)>>;
 pub struct Inventory {
     executables: Index,
     folders: Index,
+    folder_icons: HashMap<String, Option<PathBuf>>,
+    program_files: Vec<PathBuf>,
+    program_data: Option<PathBuf>,
 }
 
 fn index_key(path: &Path) -> String {
@@ -70,10 +86,20 @@ fn insert(index: &mut Index, path: PathBuf, metadata: &LocalMetadata) {
 }
 
 impl Inventory {
+    fn program_files() -> Vec<PathBuf> {
+        [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86].iter()
+            .filter_map(crate::paths::known_folder)
+            .map(|root| PathBuf::from(index_key(&root))).collect()
+    }
+
     /// Snapshot the standard Add/Remove Programs views once per refresh.
     /// Registry paths are index keys only. Never invoke uninstall commands.
     pub fn load() -> Self {
-        let mut inventory = Self::default();
+        let mut inventory = Self {
+            program_files: Self::program_files(),
+            program_data: crate::paths::known_folder(&FOLDERID_ProgramData),
+            ..Default::default()
+        };
         let windows = crate::paths::system_windows_dir();
         // Redirected user and program directories need not have the usual
         // English names. Use their spellings only to exclude broad matches.
@@ -107,70 +133,277 @@ impl Inventory {
                 else { continue };
             let display = key.text(w!("DisplayName"));
             if display.is_empty() { continue; }
-            let icon = registry_path(&key.text(w!("DisplayIcon")), true);
-            let folder = registry_path(&key.text(w!("InstallLocation")), false);
+            let display_icon = key.text(w!("DisplayIcon"));
+            let icon = registry_path(&display_icon, true).filter(|p| !system_path(p, windows));
+            let folder = registry_path(&key.text(w!("InstallLocation")), false)
+                .filter(|p| !system_path(p, windows) && specific_folder(p, shared));
             if icon.is_none() && folder.is_none() { continue; }
-            let metadata = LocalMetadata {
+            let mut metadata = LocalMetadata {
                 name: display,
                 publisher: key.text(w!("Publisher")),
                 version: key.text(w!("DisplayVersion")),
                 ..Default::default()
             };
-            if let Some(path) = icon.filter(|p| !system_path(p, windows)) {
-                insert(&mut self.executables, path, &metadata);
+            if let Some(path) = &icon {
+                insert(&mut self.executables, path.clone(), &metadata);
             }
-            if let Some(path) = folder.filter(|p| !system_path(p, windows) && specific_folder(p, shared)) {
+            if let Some(path) = folder {
+                // A user-writable uninstall key may provide a friendly caption,
+                // but must never decide which executables a single click selects.
+                if hive == HKEY_LOCAL_MACHINE {
+                    let name = clean_name(&metadata.name, &metadata.version);
+                    if !name.is_empty() {
+                        metadata.family = Some(AppFamily { root: path.clone(), name });
+                    }
+                }
+                // The shell index lookup uses the default icon only. Never
+                // substitute it for a different, explicitly selected resource.
+                self.register_icon(&path, icon.filter(|_| icon_source(&display_icon).1 == 0));
                 insert(&mut self.folders, path, &metadata);
             }
         }
     }
 
-    /// The bool distinguishes an exact executable entry from a shared install directory.
-    fn matched(&self, path: &Path) -> Option<(&LocalMetadata, bool)> {
-        // An ambiguous exact match or innermost directory must never fall
-        // through to a less specific enclosing product.
-        for (anchor, index) in std::iter::once((path, &self.executables))
-            .chain(path.ancestors().skip(1).map(|dir| (dir, &self.folders)))
+    fn register_icon(&mut self, root: &Path, icon: Option<PathBuf>) {
+        self.folder_icons.entry(index_key(root)).and_modify(|old| {
+            if *old != icon { *old = None; }
+        }).or_insert(icon);
+    }
+
+    /// Display only. A helper may lack both version resources and an icon.
+    /// Require one machine registration in a dedicated Program Files tree,
+    /// with no conflicting or more specific registration for either file.
+    pub(super) fn install_icon(&self, path: &Path) -> Option<&Path> {
+        let (owner, exact, _) = self.matched(path, &VersionInfo::default())?;
+        if exact { return None; }
+        let root = &owner.family.as_ref()?.root;
+        let key = index_key(root);
+        let relative = self.program_files.iter().find_map(|pf| Path::new(&key).strip_prefix(pf).ok())?;
+        if !matches!(relative.components().count(), 1 | 2)
+            || relative.starts_with("common files") || relative.starts_with("windowsapps")
         {
-            let Some(hit) = index.get(&index_key(anchor)) else { continue };
-            let (stored, metadata) = hit.as_ref()?;
-            if stored != anchor {
-                let candidate = if anchor == path {
-                    stored.clone()
-                } else {
-                    stored.join(path.strip_prefix(anchor).ok()?)
-                };
+            return None;
+        }
+        let icon = self.folder_icons.get(&key)?.as_deref()?;
+        let (registered, _) = self.executables.get(&index_key(icon))?.as_ref()?;
+        let anchor = icon.ancestors().skip(1)
+            .find(|dir| self.folders.contains_key(&index_key(dir)))?;
+        if registered != icon || index_key(anchor) != key { return None; }
+        let candidate = root.join(icon.strip_prefix(anchor).ok()?);
+        crate::package_identity::same_application(icon, &candidate).then_some(icon)
+    }
+
+    /// Conflicting registrations or a case-sensitive alias suppress a match.
+    fn matched<'a>(&'a self, path: &Path, image: &VersionInfo) -> Option<(&'a LocalMetadata, bool, Option<AppFamily>)> {
+        let exact = self.executables.get(&index_key(path));
+        let folder = path.ancestors().skip(1).find_map(|dir| {
+            self.folders.get(&index_key(dir)).map(|hit| (dir, hit))
+        });
+        let (anchor, hit) = if let Some(hit) = exact { (path, hit) } else { folder? };
+        let (stored, metadata) = hit.as_ref()?;
+        if stored != anchor {
+            let candidate = if anchor == path {
+                stored.clone()
+            } else {
+                stored.join(path.strip_prefix(anchor).ok()?)
+            };
+            if !crate::package_identity::same_application(path, &candidate) { return None; }
+        }
+        let family = folder.and_then(|(dir, hit)| {
+            let (root, record) = hit.as_ref()?;
+            if image.publisher.is_empty() || !record.publisher.eq_ignore_ascii_case(&image.publisher)
+                || record.name != metadata.name || record.publisher != metadata.publisher
+                || record.version != metadata.version
+            {
+                return None;
+            }
+            if exact.is_some() && dir != root {
+                let candidate = root.join(path.strip_prefix(dir).ok()?);
                 if !crate::package_identity::same_application(path, &candidate) { return None; }
             }
-            return Some((metadata, anchor == path));
+            record.family.clone()
+        });
+        Some((metadata, exact.is_some(), family))
+    }
+
+    /// Some products have a dedicated installation but no uninstall registration.
+    /// Require both a same-named launcher and an uninstaller, with a matching
+    /// company and executable prefix. Never group arbitrary neighbouring tools.
+    fn dedicated_install(&self, path: &Path, image: &VersionInfo, exact: bool) -> Option<AppFamily> {
+        let root = self.install_root(path)?;
+        let launcher = root.join(format!("{}.exe", root.file_name()?.to_str()?));
+        if exact && !crate::package_identity::same_application(path, &launcher) { return None; }
+        local_executable(&root.join("Uninstall.exe"))?;
+        local_executable(&launcher)?;
+        let mut main = VersionInfo::default();
+        fill_version(&launcher, &mut main);
+        if !main.publisher.eq_ignore_ascii_case(&image.publisher) { return None; }
+        let name = friendly_name(&main.description, None, &main.product, &main.version);
+        if name.is_empty() { return None; }
+        local_family(root, name)
+    }
+
+    fn install_root<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        let parent = path.parent()?;
+        let root = if parent.file_name()?.eq_ignore_ascii_case("bin") { parent.parent()? } else { parent };
+        let stem = root.file_name()?.to_str()?.to_lowercase();
+        if stem.chars().count() < 3 || !path.file_stem()?.to_str()?.to_lowercase().starts_with(&stem) {
+            return None;
         }
-        None
+        let key = PathBuf::from(index_key(root));
+        let rel = self.program_files.iter().find_map(|pf| key.strip_prefix(pf).ok())?;
+        (matches!(rel.components().count(), 1 | 2) && !rel.starts_with("common files")
+            && !rel.starts_with("windowsapps") && specific_folder(root, &[])).then_some(root)
+    }
+
+    /// Suites can put their executables several levels below one release.
+    /// Use the release directory itself, never the vendor's shared folder.
+    fn product_root<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        let directory = path.parent()?;
+        let key = PathBuf::from(index_key(directory));
+        if self.program_files.iter().any(|base| key.starts_with(base))
+            && super::trusted_update::is_versioned(path)
+        {
+            // The path prefilter excludes staging, backups and ambiguous builds.
+            for dir in directory.ancestors() {
+                let part = dir.file_name()?.to_str()?.to_ascii_lowercase();
+                if matches!(part.as_str(), "tools" | "plugins" | "plug-ins" | "extensions") {
+                    return None;
+                }
+                let number = part.strip_prefix("app-").unwrap_or(&part);
+                if super::trusted_update::directory_version(number).is_some() {
+                    return Some(dir);
+                }
+            }
+            return None;
+        }
+        if directory.file_name()?.eq_ignore_ascii_case("bin") {
+            return directory.parent();
+        }
+        Some(directory)
+    }
+
+    /// For an unregistered product, require the signed image to corroborate
+    /// the installation layout. Keep side-by-side version folders distinct.
+    fn product_install(&self, path: &Path, image: &VersionInfo) -> Option<AppFamily> {
+        let root = self.product_root(path)?;
+        let name = self.product_label(root, image)?;
+        local_family(root, name)
+    }
+
+    fn product_label(&self, root: &Path, image: &VersionInfo) -> Option<String> {
+        let key = PathBuf::from(index_key(root));
+        let leaf = key.file_name()?.to_str()?;
+        let release = leaf.strip_prefix("app-").unwrap_or(leaf);
+        let versioned = super::trusted_update::directory_version(release).is_some();
+        let folder = if versioned {
+            let base = release.split('-').next()?;
+            if base != image.fixed { return None; }
+            root.parent()?
+        } else {
+            root
+        };
+        let product = clean_name(&image.product, &image.version);
+        if let Some(rel) = self.program_files.iter().find_map(|pf| key.strip_prefix(pf).ok()) {
+            let depth = rel.components().count().checked_sub(versioned as usize)?;
+            if !(1..=2).contains(&depth) || rel.starts_with("common files")
+                || rel.starts_with("windowsapps") || !specific_folder(folder, &[])
+                || product.is_empty() || !product.eq_ignore_ascii_case(folder.file_name()?.to_str()?)
+            {
+                return None;
+            }
+            return Some(product);
+        }
+
+        // Shared data is not an installation by itself. Require the exact
+        // vendor/product/Platform/build layout and a matching service title.
+        if !versioned || !folder.file_name()?.eq_ignore_ascii_case("Platform") { return None; }
+        let app = folder.parent()?;
+        let vendor = app.parent()?;
+        if !crate::package_identity::folded_eq(vendor.parent()?, self.program_data.as_deref()?) {
+            return None;
+        }
+        let company = image.publisher.split_whitespace().next()?;
+        let description = clean_name(&image.description, &image.version);
+        let mut words = description.split_whitespace();
+        let brand = words.next()?;
+        let component = words.next()?;
+        let label = format!("{brand} {component}");
+        if !company.eq_ignore_ascii_case(vendor.file_name()?.to_str()?)
+            || !brand.eq_ignore_ascii_case(company) || component.chars().count() < 3
+            || !component.eq_ignore_ascii_case(app.file_name()?.to_str()?.split_whitespace().last()?)
+            || (!product.is_empty() && !product.eq_ignore_ascii_case(&label))
+        {
+            return None;
+        }
+        Some(label)
     }
 
     /// Caller supplies a resolved executable path. Missing data is left blank.
     pub fn lookup(&self, path: &Path) -> LocalMetadata {
-        let Some(mut file) = local_executable(path) else { return LocalMetadata::default() };
-        let (mut result, exact) = self.matched(path)
-            .map(|(record, exact)| (record.clone(), exact))
-            .unwrap_or_default();
-        result.kind = pe_kind(&mut file).to_owned();
+        self.read(path, false)
+    }
+
+    /// Extra installation evidence is only used by the Apps list. It never
+    /// expands a connection prompt or supplies a decision for a new path.
+    pub fn lookup_for_list(&self, path: &Path) -> LocalMetadata {
+        self.read(path, true)
+    }
+
+    fn read(&self, path: &Path, for_list: bool) -> LocalMetadata {
+        let Some(mut file) = local_executable(path) else {
+            return LocalMetadata {
+                missing: crate::package_identity::definitely_missing(path),
+                ..Default::default()
+            };
+        };
         // Even a complete uninstall record may describe a suite. Read the
         // executable's own description before assigning a name to a helper.
         let mut image = VersionInfo::default();
         fill_version(path, &mut image);
-        for (field, from_file) in [
-            (&mut result.publisher, image.publisher),
-            (&mut result.version, image.version),
-        ] {
-            if (!exact || field.is_empty()) && !from_file.is_empty() {
-                *field = from_file;
+        let (mut result, exact) = match self.matched(path, &image) {
+            Some((record, exact, family)) => (LocalMetadata { family, ..record.clone() }, exact),
+            None => (LocalMetadata::default(), false),
+        };
+        if result.family.is_none() && !image.publisher.is_empty()
+            && !path.ancestors().skip(1).any(|dir| self.folders.contains_key(&index_key(dir)))
+        {
+            // A DisplayIcon registration is a caption, not an install root.
+            // Only the actual launcher can join an independently proven install.
+            if !self.executables.contains_key(&index_key(path)) {
+                result.family = self.dedicated_install(path, &image, false);
+                if for_list && result.family.is_none() {
+                    result.family = self.product_install(path, &image);
+                }
+            } else if for_list && exact && result.publisher.eq_ignore_ascii_case(&image.publisher) {
+                result.family = self.dedicated_install(path, &image, true);
             }
         }
+        if for_list && result.family.is_some() {
+            result.family_certificate = super::trusted_update::family_certificate(path, &file);
+            if result.family_certificate.is_none() {
+                result.family = None;
+            } else {
+                result.publisher.clone_from(&image.publisher);
+            }
+        }
+        result.kind = pe_kind(&mut file).to_owned();
+        if (!exact || result.publisher.is_empty()) && !image.publisher.is_empty() {
+            result.publisher = image.publisher;
+        }
+        // Installers can leave DisplayVersion unchanged after a self-update.
+        if !image.version.is_empty() { result.version = image.version; }
         result.name = friendly_name(
             &image.description, exact.then_some(result.name.as_str()), &image.product, &result.version,
         );
         result
     }
+}
+
+fn local_family(root: &Path, name: String) -> Option<AppFamily> {
+    let canonical = fs::canonicalize(root).ok()?;
+    let root = PathBuf::from(canonical.to_str()?.strip_prefix(r"\\?\")?);
+    Some(AppFamily { root, name })
 }
 
 struct Key(HKEY);
@@ -270,11 +503,13 @@ fn friendly_name(description: &str, exact_install: Option<&str>, product: &str, 
         .unwrap_or_default()
 }
 
+fn icon_source(raw: &str) -> (&str, i32) {
+    raw.rsplit_once(',').and_then(|(file, index)| Some((file.trim_end(), index.trim().parse().ok()?)))
+        .unwrap_or((raw, 0))
+}
+
 fn registry_path(raw: &str, icon: bool) -> Option<PathBuf> {
-    let raw = if icon {
-        raw.rsplit_once(',').filter(|(_, index)| index.trim().parse::<i32>().is_ok())
-            .map_or(raw, |(file, _)| file.trim_end())
-    } else { raw };
+    let raw = if icon { icon_source(raw).0 } else { raw };
     let raw = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(raw);
     let expanded = crate::paths::expand_env(raw);
     let path = PathBuf::from(expanded.trim_end_matches('\\'));
@@ -323,6 +558,10 @@ fn specific_folder(path: &Path, shared: &[String]) -> bool {
 }
 
 pub(super) fn local_executable(path: &Path) -> Option<File> {
+    open_local_executable(path, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+}
+
+pub(super) fn open_local_executable(path: &Path, sharing: FILE_SHARE_MODE) -> Option<File> {
     if !drive_path(path) || !is_exe(path) { return None; }
     let drive = &path.to_str()?[..3];
     let wide = super::wide(drive);
@@ -338,6 +577,7 @@ pub(super) fn local_executable(path: &Path) -> Option<File> {
         }
     }
     let file = File::options().read(true)
+        .share_mode(sharing.0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_OPEN_NO_RECALL.0)
         .open(path).ok()?;
     let meta = file.metadata().ok()?;
@@ -366,7 +606,7 @@ fn pe_kind(input: &mut (impl Read + Seek)) -> &'static str {
 
 // VerQueryValueW returns a pointer into the supplied version-information block.
 // Binary values report bytes, strings report UTF-16 code units.
-fn version_value<'a>(block: &'a [u32], key: &str, unit: usize) -> Option<&'a [u16]> {
+pub(super) fn version_value<'a>(block: &'a [u32], key: &str, unit: usize) -> Option<&'a [u16]> {
     let query = super::wide(key);
     let mut value = std::ptr::null_mut();
     let mut len = 0;
@@ -382,45 +622,55 @@ fn version_value<'a>(block: &'a [u32], key: &str, unit: usize) -> Option<&'a [u1
     Some(unsafe { std::slice::from_raw_parts(value.cast::<u16>(), bytes / 2) })
 }
 
-fn fixed_version(words: &[u16]) -> String {
+/// Return both fixed versions in numeric order, without display fallbacks.
+pub(super) fn fixed_versions(words: &[u16]) -> Option<(u64, u64)> {
     // DWORDs in the binary root are little-endian. Read the checked WORD
     // slice directly so no stronger alignment than VerQueryValueW is needed.
     if std::mem::size_of_val(words) < std::mem::size_of::<VS_FIXEDFILEINFO>()
         || (u32::from(words[0]) | (u32::from(words[1]) << 16)) != VS_FFI_SIGNATURE as u32
     {
-        return String::new();
+        return None;
     }
-    for offset in [
-        std::mem::offset_of!(VS_FIXEDFILEINFO, dwProductVersionMS),
-        std::mem::offset_of!(VS_FIXEDFILEINFO, dwFileVersionMS),
-    ] {
+    let read = |offset: usize| {
         let i = offset / 2;
-        let (major, minor, build, revision) = (words[i + 1], words[i], words[i + 3], words[i + 2]);
-        if (major, minor, build, revision) != (0, 0, 0, 0) {
-            return format!("{major}.{minor}.{build}.{revision}");
-        }
-    }
-    String::new()
+        (u64::from(words[i + 1]) << 48) | (u64::from(words[i]) << 32)
+            | (u64::from(words[i + 3]) << 16) | u64::from(words[i + 2])
+    };
+    Some((
+        read(std::mem::offset_of!(VS_FIXEDFILEINFO, dwProductVersionMS)),
+        read(std::mem::offset_of!(VS_FIXEDFILEINFO, dwFileVersionMS)),
+    ))
 }
 
-fn fill_version(path: &Path, result: &mut VersionInfo) {
+fn fixed_version(words: &[u16]) -> String {
+    let Some((product, file)) = fixed_versions(words) else { return String::new() };
+    let v = if product != 0 { product } else { file };
+    if v == 0 { return String::new(); }
+    format!("{}.{}.{}.{}", v >> 48, (v >> 32) as u16, (v >> 16) as u16, v as u16)
+}
+
+pub(super) fn version_block(path: &Path, localized: bool) -> Option<Vec<u32>> {
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let name = PCWSTR(wide.as_ptr());
     let mut handle = 0;
+    let flags = if localized { FILE_VER_GET_NEUTRAL | FILE_VER_GET_LOCALISED } else { FILE_VER_GET_NEUTRAL };
+    let size = unsafe { GetFileVersionInfoSizeExW(flags, name, &mut handle) };
+    if size == 0 || size > 2 * 1024 * 1024 { return None; }
+    let mut block = vec![0u32; (size as usize).div_ceil(4)];
+    unsafe {
+        GetFileVersionInfoExW(flags, name, 0, size, block.as_mut_ptr().cast())
+    }.ok()?;
+    Some(block)
+}
+
+fn fill_version(path: &Path, result: &mut VersionInfo) {
     // Ask Windows for localized system component descriptions, but retain
     // the neutral executable's version rather than the language pack build.
     let system = system_path(path, crate::paths::system_windows_dir().as_deref());
-    let flags = if system { FILE_VER_GET_NEUTRAL | FILE_VER_GET_LOCALISED } else { FILE_VER_GET_NEUTRAL };
-    let size = unsafe { GetFileVersionInfoSizeExW(flags, name, &mut handle) };
-    if size == 0 || size > 2 * 1024 * 1024 { return; }
-    let mut block = vec![0u32; (size as usize).div_ceil(4)];
-    if unsafe {
-        GetFileVersionInfoExW(flags, name, 0, size, block.as_mut_ptr().cast())
-    }.is_err() { return; }
+    let Some(block) = version_block(path, system) else { return };
 
-    if system {
-        result.version = version_value(&block, r"\", 1).map(fixed_version).unwrap_or_default();
-    }
+    result.fixed = version_value(&block, r"\", 1).map(fixed_version).unwrap_or_default();
+    if system { result.version.clone_from(&result.fixed); }
     let translations = version_value(&block, r"\VarFileInfo\Translation", 1).unwrap_or_default();
     let tables = translations.chunks_exact(2).take(16).map(|pair| (pair[0], pair[1]))
         .chain([(0x0409, 0x04b0), (0x0409, 0x04e4)]);
@@ -446,7 +696,7 @@ fn fill_version(path: &Path, result: &mut VersionInfo) {
     }
     if result.version.is_empty() { result.version = file_version; }
     if !system && result.version.is_empty() {
-        result.version = version_value(&block, r"\", 1).map(fixed_version).unwrap_or_default();
+        result.version.clone_from(&result.fixed);
     }
 }
 
@@ -463,9 +713,9 @@ mod tests {
     #[ignore = "Reads version resources only for local paths explicitly supplied in ASKWALL_SAMPLE_EXE"]
     fn inspect_supplied_executable_names() {
         let paths = std::env::var_os("ASKWALL_SAMPLE_EXE").expect("Supply local executable paths");
-        // Do not enumerate other installed programs. Exercise the production
-        // lookup with an empty install index to isolate the file's own labels.
-        let inventory = Inventory::default();
+        // Skip registry enumeration. Read only the supplied samples and their
+        // possible dedicated installation markers.
+        let inventory = Inventory { program_files: Inventory::program_files(), ..Default::default() };
         for (index, path) in std::env::split_paths(&paths).enumerate() {
             assert!(local_executable(&path).is_some(), "Unreadable local sample {}", index + 1);
             let file = path.file_name().unwrap().to_string_lossy();
@@ -473,10 +723,133 @@ mod tests {
             let mut image = VersionInfo::default();
             fill_version(&path, &mut image);
             eprintln!(
-                "{}. {:?} -> {:?}, {} (FileDescription={:?}, ProductName={:?})",
-                index + 1, file, metadata.display_name(&file), metadata.version, image.description, image.product
+                "{}. {:?} -> {:?}, {} (FileDescription={:?}, ProductName={:?}, group={:?})",
+                index + 1, file, metadata.display_name(&file), metadata.version, image.description, image.product,
+                metadata.family.as_ref().map(|family| &family.name)
             );
         }
+    }
+
+    #[test]
+    #[ignore = "Requires signed local components of one installation in ASKWALL_SAMPLE_EXE"]
+    fn verify_supplied_list_family() {
+        let supplied = std::env::var_os("ASKWALL_SAMPLE_EXE").unwrap();
+        let paths: Vec<_> = std::env::split_paths(&supplied).collect();
+        assert!(paths.len() > 1);
+        let mut inventory = Inventory {
+            program_files: Inventory::program_files(),
+            program_data: crate::paths::known_folder(&FOLDERID_ProgramData),
+            ..Default::default()
+        };
+        let launcher = &paths[0];
+        if inventory.install_root(launcher).is_some() {
+            // Reproduce an icon-only uninstall record with different publisher casing.
+            let mut record = inventory.lookup(launcher);
+            record.family = None;
+            record.publisher.make_ascii_lowercase();
+            insert(&mut inventory.executables, launcher.clone(), &record);
+            assert!(inventory.lookup(launcher).family.is_none());
+        }
+        let mut group = None;
+        for path in &paths {
+            let row = inventory.lookup_for_list(path);
+            let family = row.family.unwrap_or_else(|| panic!("no verified group for {path:?}"));
+            eprintln!("{}: {} ({})", family.name, row.name, row.version);
+            let key = (family, row.family_certificate.unwrap(), row.publisher);
+            assert_eq!(group.get_or_insert_with(|| key.clone()), &key);
+        }
+    }
+
+    #[test]
+    fn versioned_suites_recognize_sibling_components_from_fixed_product_metadata() {
+        let inventory = Inventory {
+            program_files: vec![r"c:\program files".into(), r"c:\program files (x86)".into()],
+            ..Default::default()
+        };
+        let image = VersionInfo {
+            product: "Atlas Suite".into(),
+            publisher: "Atlas Labs".into(),
+            version: "12,3,4,5".into(),
+            fixed: "12.3.4.5".into(),
+            ..Default::default()
+        };
+        for base in [
+            r"C:\Program Files (x86)\Atlas Labs\Atlas Suite\12.3.4.5",
+            r"C:\Program Files\atlas suite\APP-12.3.4.5",
+            r"C:\Program Files\Atlas Suite\12.3.4.5-0",
+        ] {
+            let root = Path::new(base);
+            for file in ["client.exe", r"editor7\view.exe", r"modules\x64\render.exe", r"同步\cloud.exe"] {
+                let path = root.join(file);
+                let candidate = inventory.product_root(&path).unwrap();
+                assert_eq!(candidate, root, "{path:?}");
+                assert_eq!(inventory.product_label(candidate, &image).as_deref(), Some("Atlas Suite"));
+            }
+        }
+    }
+
+    #[test]
+    fn same_vendor_and_version_cannot_join_other_products_or_staging_files() {
+        let inventory = Inventory {
+            program_files: vec![r"c:\program files".into()],
+            ..Default::default()
+        };
+        let image = VersionInfo {
+            product: "Atlas Suite".into(),
+            publisher: "Atlas Labs".into(),
+            fixed: "12.3.4.5".into(),
+            ..Default::default()
+        };
+        for path in [
+            r"C:\Program Files\Atlas Labs\Other Suite\12.3.4.5\editor7\view.exe",
+            r"C:\Program Files\Atlas Labs\Atlas Suite\12.3.4.4\editor7\view.exe",
+            r"C:\Program Files\Atlas Suite\12.3.4.5\12.3.4.6\editor7\view.exe",
+            r"C:\Program Files\Atlas Suite\12.3.4.5\Backup\editor7\view.exe",
+            r"C:\Program Files\Atlas Suite\12.3.4.5\staging\view.exe",
+            r"C:\Program Files\Atlas Suite\12.3.4.5\Plugins\vendor\view.exe",
+            r"C:\Program Files\Atlas Suite\12.3.4.5\Tools\view.exe",
+            r"C:\Program Files\Common Files\Atlas Suite\12.3.4.5\modules\view.exe",
+            r"C:\Users\Me\Downloads\Atlas Suite\12.3.4.5\modules\view.exe",
+        ] {
+            let label = inventory.product_root(Path::new(path))
+                .and_then(|root| inventory.product_label(root, &image));
+            assert_eq!(label, None, "{path}");
+        }
+    }
+
+    #[test]
+    fn products_require_a_specific_root_and_versioned_platform_identity() {
+        let inventory = Inventory {
+            program_files: vec![r"c:\program files".into()],
+            program_data: Some(r"C:\ProgramData".into()),
+            ..Default::default()
+        };
+        let mut image = VersionInfo {
+            publisher: "Example Corp".into(),
+            product: "Example Suite".into(),
+            description: "Example Suite Core Service".into(),
+            fixed: "4.5.6.7".into(),
+            ..Default::default()
+        };
+        let label = |path: &str, info: &VersionInfo| inventory.product_label(Path::new(path), info);
+        let platform = r"C:\ProgramData\Example\Desktop Suite\Platform\4.5.6.7-0";
+        for path in [r"C:\Program Files\Example Suite", r"C:\Program Files\Example\Example Suite\4.5.6.7", platform] {
+            assert_eq!(label(path, &image).as_deref(), Some("Example Suite"));
+        }
+        for path in [
+            r"C:\Program Files\Common Files\Example Suite", r"C:\Program Files\Different",
+            r"C:\Windows\System32", r"C:\Users\Me\Downloads\Example Suite",
+            r"C:\ProgramData\Example\Desktop Suite\Platform\4.5.6.6-0",
+            r"C:\ProgramData\Example\Desktop Suite\bak\4.5.6.7-0",
+            r"C:\ProgramData\Other\Desktop Suite\Platform\4.5.6.7-0",
+            r"C:\ProgramData\Example\Tools\Platform\4.5.6.7-0",
+        ] {
+            assert!(label(path, &image).is_none(), "{path}");
+        }
+        image.product = "Microsoft® Windows® Operating System".into();
+        assert_eq!(label(platform, &image).as_deref(), Some("Example Suite"));
+        image.description = "Example Unrelated Tool".into();
+        assert!(label(platform, &image).is_none());
     }
 
     #[test]
@@ -490,7 +863,7 @@ mod tests {
         insert(&mut inventory.folders, r"C:\Tools\Suite".into(), &record("Shared suite"));
         for file in ["host.exe", "worker.exe"] {
             let path = Path::new(r"C:\Tools\Suite").join(file);
-            let (suite, exact) = inventory.matched(&path).unwrap();
+            let (suite, exact, _) = inventory.matched(&path, &VersionInfo::default()).unwrap();
             let name = friendly_name("", exact.then_some(suite.name.as_str()), "", "");
             assert_eq!(record(&name).display_name(file), file);
         }
@@ -550,7 +923,7 @@ mod tests {
         insert(&mut inventory.executables, exe.to_owned(), &suite);
         let exact = inventory.lookup(exe);
         assert_eq!(exact.name, image.name); // FileDescription remains executable-specific.
-        assert_eq!(exact.version, suite.version);
+        assert_eq!(exact.version, image.version);
         assert_eq!(exact.publisher, suite.publisher);
         assert_eq!(exact.kind, machine);
     }
@@ -565,6 +938,7 @@ mod tests {
         assert!(fixed_version(&words[..12]).is_empty());
         assert_eq!(fixed_version(&words), "1.2.3.4");
         words[8..12].copy_from_slice(&[6, 5, 8, 7]);
+        assert_eq!(fixed_versions(&words), Some((0x0005_0006_0007_0008, 0x0001_0002_0003_0004)));
         assert_eq!(fixed_version(&words), "5.6.7.8");
         words[4..12].fill(0);
         assert!(fixed_version(&words).is_empty());
@@ -585,25 +959,117 @@ mod tests {
     #[test]
     fn exact_image_beats_unique_deepest_directory_and_collisions_are_not_guessed() {
         let mut inventory = Inventory::default();
+        let image = VersionInfo::default();
         let suite = PathBuf::from(r"C:\Tools\Suite");
         let sub = suite.join("Editor");
         let exe = sub.join("client.exe");
         insert(&mut inventory.folders, suite, &record("Suite"));
         insert(&mut inventory.folders, sub.clone(), &record("Editor"));
-        let (metadata, exact) = inventory.matched(&exe).unwrap();
+        let (metadata, exact, _) = inventory.matched(&exe, &image).unwrap();
         assert_eq!(metadata.name, "Editor");
         assert!(!exact);
-        assert!(inventory.matched(Path::new(r"C:\Tools\SuiteTwo\client.exe")).is_none());
+        assert!(inventory.matched(Path::new(r"C:\Tools\SuiteTwo\client.exe"), &image).is_none());
         insert(&mut inventory.folders, sub, &record("Another product"));
-        assert!(inventory.matched(&exe).is_none());
+        assert!(inventory.matched(&exe, &image).is_none());
         for _ in 0..2 {
             insert(&mut inventory.executables, exe.clone(), &record("Client"));
         }
-        let (metadata, exact) = inventory.matched(&exe).unwrap();
+        let (metadata, exact, _) = inventory.matched(&exe, &image).unwrap();
         assert_eq!(metadata.name, "Client");
         assert!(exact);
         insert(&mut inventory.executables, exe.clone(), &record("Conflict"));
-        assert!(inventory.matched(&exe).is_none());
+        assert!(inventory.matched(&exe, &image).is_none());
+    }
+
+    #[test]
+    fn registered_families_require_one_install_and_matching_component_metadata() {
+        let mut inventory = Inventory::default();
+        let root = PathBuf::from(r"C:\Program Files\Studio\Editor");
+        let main = root.join("Editor.exe");
+        let helper = root.join(r"bin\helper.exe");
+        let other = Path::new(r"C:\Program Files\Studio\Other\Editor.exe");
+        let family = AppFamily { root: root.clone(), name: "Editor".into() };
+        let mut row = record("Editor");
+        row.publisher = "Studio".into();
+        insert(&mut inventory.executables, main.clone(), &row);
+        row.family = Some(family.clone());
+        insert(&mut inventory.folders, root.clone(), &row);
+        let image = VersionInfo { publisher: "STUDIO".into(), ..Default::default() };
+        assert_eq!(inventory.matched(&main, &image).unwrap().2.as_ref(), Some(&family));
+        assert_eq!(inventory.matched(&helper, &image).unwrap().2.as_ref(), Some(&family));
+        assert!(inventory.matched(other, &image).is_none());
+        let tool = VersionInfo { publisher: "Third party".into(), ..Default::default() };
+        assert!(inventory.matched(&helper, &tool).unwrap().2.is_none());
+        assert!(inventory.matched(&helper, &VersionInfo::default()).unwrap().2.is_none());
+        insert(&mut inventory.folders, root, &record("Conflict"));
+        assert!(inventory.matched(&main, &image).unwrap().2.is_none());
+        assert!(inventory.matched(&helper, &image).is_none());
+    }
+
+    #[test]
+    fn install_icon_requires_an_unambiguous_machine_install_and_local_default_icon() {
+        let root = PathBuf::from(r"C:\Program Files\Studio\Editor");
+        let helper = root.join(r"bin\helper.exe");
+        let launcher = root.join("Editor.exe");
+        let registered = |root: &Path, launcher: &Path, machine: bool| {
+            let mut inventory = Inventory {
+                program_files: vec![r"c:\program files".into()],
+                ..Default::default()
+            };
+            let mut row = record("Editor");
+            insert(&mut inventory.executables, launcher.to_owned(), &row);
+            if machine {
+                row.family = Some(AppFamily { root: root.to_owned(), name: "Editor".into() });
+            }
+            insert(&mut inventory.folders, root.to_owned(), &row);
+            inventory.register_icon(root, Some(launcher.to_owned()));
+            inventory
+        };
+        let mut index = registered(&root, &launcher, true);
+        index.register_icon(&root, Some(launcher.clone()));
+        assert_eq!(index.install_icon(&helper), Some(launcher.as_path()));
+        assert!(index.install_icon(&launcher).is_none());
+        assert!(registered(&root, &launcher, false).install_icon(&helper).is_none());
+        let sibling = Path::new(r"C:\Program Files\Studio\EditorExtra\Editor.exe");
+        assert!(registered(&root, sibling, true).install_icon(&helper).is_none());
+        for shared in [r"C:\Program Files\Common Files\Editor", r"C:\Users\Public\Editor"] {
+            let location = Path::new(shared);
+            let index = registered(location, &location.join("Editor.exe"), true);
+            assert!(index.install_icon(&location.join("helper.exe")).is_none());
+        }
+        index.register_icon(&root, Some(root.join("Other.exe")));
+        assert!(index.install_icon(&helper).is_none());
+        let mut index = registered(&root, &launcher, true);
+        insert(&mut index.folders, root.join("bin"), &record("Other"));
+        assert!(index.install_icon(&helper).is_none());
+        let mut index = registered(&root, &launcher, true);
+        insert(&mut index.executables, launcher, &record("Other"));
+        assert!(index.install_icon(&helper).is_none());
+        assert_eq!(icon_source(r#""C:\App\a,b.exe", 0"#).1, 0);
+        assert_eq!(icon_source(r#""C:\App\a,b.exe",-2"#).1, -2);
+    }
+
+    #[test]
+    fn unregistered_install_candidates_exclude_other_tools_and_shared_locations() {
+        let inventory = Inventory {
+            program_files: vec![r"c:\program files".into()],
+            ..Default::default()
+        };
+        let root = Path::new(r"C:\Program Files\NetEase\GameViewer");
+        for file in ["GameViewer.exe", r"bin\gameviewerserver.exe", r"BIN\GameViewerHealthd.exe"] {
+            assert_eq!(inventory.install_root(&root.join(file)), Some(root));
+        }
+        for file in [
+            r"C:\Program Files\NetEase\GameViewer\bin\aria2c.exe",
+            r"C:\Program Files\NetEase\GameViewer\bak\GameViewer.exe",
+            r"C:\Program Files\NetEase\GameViewer\Other\Other.exe",
+            r"C:\Program Files\Common Files\Tool\Tool.exe",
+            r"C:\Program Files\WindowsApps\Editor\Editor.exe",
+            r"C:\Program Files Extra\GameViewer\GameViewer.exe",
+            r"C:\Users\Me\Downloads\GameViewer\GameViewer.exe",
+        ] {
+            assert!(inventory.install_root(Path::new(file)).is_none(), "{file}");
+        }
     }
 
     #[test]

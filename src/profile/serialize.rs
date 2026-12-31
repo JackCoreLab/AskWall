@@ -73,6 +73,13 @@ fn write_apps(out: &mut String, apps: &[App]) {
         if let Some(hash) = &app.hash {
             write_attr_str(out, "hash", hash);
         }
+        if let Some(id) = &app.update_identity {
+            write_attr_str(out, "update_key", &id.key);
+            write_attr_str(out, "update_version", &id.version.to_string());
+        }
+        if app.review_change {
+            write_attr_bool(out, "review_change", true);
+        }
         if let Some(comment) = &app.comment {
             write_attr_str(out, "comment", comment);
         }

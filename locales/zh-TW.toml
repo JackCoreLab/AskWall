@@ -18,6 +18,7 @@ exit = "結束"
 
 # --- 編輯選單項 ---
 [edit]
+purge_missing = "清理失效記錄…"
 purge_unused = "清除未使用的應用程式"
 purge_timers = "清除計時器"
 clear_log = "清除記錄"
@@ -69,6 +70,16 @@ packets_log = "防火牆事件"
 
 # --- 欄位標題 ---
 [column]
+local_address = "本機位址"
+local_host = "本機主機名稱"
+local_port = "本機連接埠"
+remote_address = "遠端位址"
+remote_host = "遠端主機名稱"
+remote_port = "遠端連接埠"
+recent = "近期活動"
+received = "接收"
+sent = "傳送"
+both = "雙向"
 publisher = "發行者"
 app_version = "版本"
 app_kind = "類型"
@@ -96,6 +107,13 @@ interface = "網路介面"
 
 # --- 群組標題 ---
 [group]
+install_folder = "安裝目錄"
+subfolder = "子目錄 %{path}"
+missing = "檔案已失效"
+mixed = "部分允許"
+components = "已允許 %{allowed}/%{count}"
+changed = "程式已變更"
+undecided = "待決定"
 blocked = "等待決定 · 依預設規則處理"
 pending = "等待決定"
 muted = "未決定 · 已靜音"
@@ -143,6 +161,8 @@ settings = "設定"
 
 # --- 狀態列訊息 ---
 [status]
+no_missing = "沒有可清理的失效記錄"
+missing_changed = "記錄或檔案狀態已變更，請重新檢查"
 selection_allowed = "已允許選取的 %{count} 個項目連線"
 selection_blocked = "已封鎖選取的 %{count} 個項目連線"
 host_connections = "%{name} 的連線 · 清除搜尋即可查看全部"
@@ -197,8 +217,8 @@ purged_apps = "已清除 %{count} 個未使用的應用程式。"
 cleared_timers = "已結束 %{count} 項暫時允許的連線權限"
 skip_uac_enabled = "略過 UAC：已啟用。未來管理員使用者啟動時將不會顯示 UAC。"
 skip_uac_disabled = "略過 UAC：已停用。未來執行管理員動作時將會顯示 UAC。"
-hash_drift_one = "雜湊值變更：%{name}"
-hash_drift_many = "%{count} 個應用程式的雜湊值已變更（請查看記錄）"
+hash_drift_one = "%{name} 已變更，請重新確認連線權限"
+hash_drift_many = "%{count} 個程式已變更，請重新確認連線權限"
 filters_removed = "已移除 %{filters} 個篩選器，清除了 %{sublayers} 個子層。"
 filters_installed = "已安裝 %{added} 個篩選器，略過了 %{skipped} 個。"
 tray_blocked = "AskWall - 已封鎖：%{name}"
@@ -230,6 +250,7 @@ properties_signed = "AskWall - 內容（由 %{signer} 簽署）"
 
 # --- 對話方塊正文訊息 ---
 [message]
+remove_missing = "要移除以下 %{count} 筆失效記錄及已儲存的決定嗎？每次最多清理 10 筆，不會刪除檔案。"
 update_available_body = "AskWall %{latest} 已可用（您目前執行的是 %{current}）。\n\n在瀏覽器中開啟發佈頁面？"
 update_uptodate_body = "目前版本：%{current}\n最新版本：%{latest}\n\n已是最新版本。"
 update_error_body = "無法連線至 GitHub 檢查更新。\n\n可能的原因：沒有網路連線、防火牆封鎖了 AskWall 的輸出 HTTPS 連線，或者 GitHub API 速率限制（每小時 60 次匿名請求）。請稍後再試。"
@@ -258,6 +279,8 @@ filter_update_failed = "無法套用原則。請檢查防護狀態與尚未生�
 
 # --- 右鍵選單 ---
 [context]
+expand = "展開元件"
+collapse = "收合元件"
 host_connections = "查看此主控程序的連線"
 host_services = "查看相關服務"
 host_allow = "允許整個主控程序連線"
@@ -423,14 +446,14 @@ undelete = "防止移除"
 group_connections = "連線"
 block_outbound = "預設封鎖輸出連線（由本機發起）"
 block_inbound = "預設封鎖輸入連線（由其他裝置發起）"
-allow_loopback = "允許本機內部通訊（回送）"
+allow_loopback = "允許本機內部通訊（已識別的代理除外）"
 allow_6to4 = "允許 IPv6 通道（6to4）和近鄰探索"
 group_security = "安全性"
 stealth_mode = "減少對連接埠掃描的回應（隱身模式）"
 boottime_filters = "在 Windows 啟動期間啟用篩選"
 group_advanced = "進階"
 check_signatures = "檢查應用程式的數位簽章"
-use_hashes = "使用檔案雜湊值識別應用程式"
+use_hashes = "偵測程式變更，同簽章的可信更新保留原權限"
 resolve_addresses = "將 IP 位址解析為主機名稱"
 
 # --- 設定頁面：封鎖清單 ---
@@ -486,6 +509,11 @@ save_failed = "儲存失敗。%{reason}"
 
 # --- 連線提示對話方塊 ---
 [rc_prompt]
+local_proxy = "本機代理"
+group_header = "允許選取的元件連線嗎？"
+component = "元件"
+group_hint = "只儲存已勾選元件的連線設定。未勾選的元件仍待決定。"
+changed = "程式已變更，是否重新允許連線？"
 path = "路徑"
 publisher = "發行者"
 remote = "遠端位址"

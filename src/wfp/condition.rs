@@ -20,6 +20,7 @@ use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWP_BYTE_ARRAY16, FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE, FWP_CONDITION_VALUE0,
     FWP_CONDITION_VALUE0_0, FWP_DIRECTION, FWP_DIRECTION_INBOUND, FWP_DIRECTION_OUTBOUND,
     FWP_MATCH_EQUAL, FWP_MATCH_FLAGS_ANY_SET, FWP_MATCH_FLAGS_NONE_SET, FWP_MATCH_RANGE, FWP_RANGE0,
+    FWP_MATCH_GREATER, FWP_MATCH_LESS,
     FWP_RANGE_TYPE,
     FWP_SECURITY_DESCRIPTOR_TYPE, FWP_SID, FWP_UINT8, FWP_UINT16, FWP_UINT32,
     FWP_V4_ADDR_AND_MASK, FWP_V4_ADDR_MASK, FWP_V6_ADDR_AND_MASK, FWP_V6_ADDR_MASK, FWP_VALUE0,
@@ -105,6 +106,8 @@ impl Direction {
 #[derive(Debug, Clone)]
 pub enum FilterCondition {
     Protocol(IpProto),
+    ProtocolBelow(IpProto),
+    ProtocolAbove(IpProto),
     LocalPort(u16),
     RemotePort(u16),
     /// Inclusive port range, compiled to `FWP_RANGE0` over
@@ -214,6 +217,15 @@ pub(super) fn compile(
         let native = match cond {
             FilterCondition::Protocol(proto) => {
                 fc_uint8(FWPM_CONDITION_IP_PROTOCOL, proto.as_u8())
+            }
+            FilterCondition::ProtocolBelow(proto) | FilterCondition::ProtocolAbove(proto) => {
+                let mut native = fc_uint8(FWPM_CONDITION_IP_PROTOCOL, proto.as_u8());
+                native.matchType = if matches!(cond, FilterCondition::ProtocolBelow(_)) {
+                    FWP_MATCH_LESS
+                } else {
+                    FWP_MATCH_GREATER
+                };
+                native
             }
 
             FilterCondition::LocalPort(port) => fc_uint16(FWPM_CONDITION_IP_LOCAL_PORT, *port),
@@ -711,6 +723,21 @@ mod tests {
         assert_eq!(IpProto::Udp.as_u8(), 17);
         assert_eq!(IpProto::IcmpV6.as_u8(), 58);
         assert_eq!(IpProto::Other(99).as_u8(), 99);
+    }
+
+    #[test]
+    fn non_tcp_clauses_compare_the_protocol_byte_without_including_tcp() {
+        for (clause, op) in [
+            (FilterCondition::ProtocolBelow(IpProto::Tcp), FWP_MATCH_LESS),
+            (FilterCondition::ProtocolAbove(IpProto::Tcp), FWP_MATCH_GREATER),
+        ] {
+            let compiled = compile(&[clause]).unwrap();
+            let entry = &compiled.as_native_slice()[0];
+            assert_eq!(entry.fieldKey, FWPM_CONDITION_IP_PROTOCOL);
+            assert_eq!(entry.matchType, op);
+            assert_eq!(entry.conditionValue.r#type, FWP_UINT8);
+            assert_eq!(unsafe { entry.conditionValue.Anonymous.uint8 }, 6);
+        }
     }
 
     /// Compilation produces one native condition per input.

@@ -18,6 +18,7 @@ exit = "終了"
 
 # --- 編集メニュー項目 ---
 [edit]
+purge_missing = "ファイルのない項目を削除…"
 purge_unused = "未使用アプリを削除"
 purge_timers = "タイマーを削除"
 clear_log = "ログを消去"
@@ -69,6 +70,16 @@ packets_log = "ファイアウォールのイベント"
 
 # --- 列ヘッダー ---
 [column]
+local_address = "ローカルアドレス"
+local_host = "ローカルホスト"
+local_port = "ローカルポート"
+remote_address = "リモートアドレス"
+remote_host = "リモートホスト"
+remote_port = "リモートポート"
+recent = "最近の通信"
+received = "受信"
+sent = "送信"
+both = "双方向"
 publisher = "発行元"
 app_version = "バージョン"
 app_kind = "種類"
@@ -96,6 +107,13 @@ interface = "ネットワーク インターフェイス"
 
 # --- グループヘッダー ---
 [group]
+install_folder = "インストール先"
+subfolder = "サブフォルダー %{path}"
+missing = "ファイルなし"
+mixed = "一部許可"
+components = "許可 %{allowed}/%{count}"
+changed = "アプリ変更"
+undecided = "未決定"
 blocked = "保留中 · 既定の規則を適用"
 pending = "保留中"
 muted = "未決定 · 通知オフ"
@@ -143,6 +161,8 @@ settings = "設定"
 
 # --- ステータスバーメッセージ ---
 [status]
+no_missing = "ファイルがなく削除できる項目はありません。"
+missing_changed = "項目またはファイルの状態が変わりました。再確認してください。"
 selection_allowed = "選択した %{count} 件の通信を許可しました"
 selection_blocked = "選択した %{count} 件の通信をブロックしました"
 host_connections = "%{name} の接続 · 検索をクリアするとすべて表示"
@@ -197,8 +217,8 @@ purged_apps = "未使用アプリ %{count} 件を削除しました。"
 cleared_timers = "%{count} 件の一時許可を終了しました"
 skip_uac_enabled = "UAC スキップ：有効。今後、管理者ユーザーの起動時に UAC は表示されません。"
 skip_uac_disabled = "UAC スキップ：無効。今後、管理者操作時に UAC が表示されます。"
-hash_drift_one = "ハッシュ変更：%{name}"
-hash_drift_many = "%{count} 件のアプリでハッシュが変更されました（ログを参照）"
+hash_drift_one = "%{name} が変更されました。通信の許可を再確認してください。"
+hash_drift_many = "%{count} 件のアプリが変更されました。通信の許可を再確認してください。"
 filters_removed = "%{filters} 件のフィルターを削除し、%{sublayers} 件のサブレイヤーをクリアしました。"
 filters_installed = "%{added} 件のフィルターをインストールし、%{skipped} 件をスキップしました。"
 tray_blocked = "AskWall - ブロック：%{name}"
@@ -230,6 +250,7 @@ properties_signed = "AskWall - プロパティ（署名者：%{signer}）"
 
 # --- ダイアログ本文メッセージ ---
 [message]
+remove_missing = "次の %{count} 件の項目と保存済みの設定を削除しますか？一度に最大 10 件まで削除できます。ファイルは削除されません。"
 update_available_body = "AskWall %{latest} が利用可能です（現在 %{current} を実行中）。\n\nブラウザでリリースページを開きますか？"
 update_uptodate_body = "現在のバージョン：%{current}\n最新バージョン：%{latest}\n\nすでに最新です。"
 update_error_body = "GitHub に接続して更新を確認できませんでした。\n\n考えられる原因：インターネット未接続、ファイアウォールが AskWall の送信 HTTPS をブロック、または GitHub API レート制限（1 時間あたり匿名リクエスト 60 回）。後でもう一度お試しください。"
@@ -258,6 +279,8 @@ filter_update_failed = "ポリシーを適用できませんでした。保護�
 
 # --- コンテキストメニュー ---
 [context]
+expand = "構成要素を展開"
+collapse = "構成要素を折りたたむ"
 host_connections = "このホストプロセスの接続を表示"
 host_services = "関連するサービスを表示"
 host_allow = "ホストプロセス全体の通信を許可"
@@ -423,14 +446,14 @@ undelete = "削除を禁止"
 group_connections = "接続"
 block_outbound = "既定で送信接続をブロックする"
 block_inbound = "既定で受信接続をブロックする"
-allow_loopback = "この PC 内の通信（ループバック）を許可する"
+allow_loopback = "検出したプロキシを除き、PC 内の通信を許可する"
 allow_6to4 = "IPv6 トンネル（6to4）と近隣探索を許可する"
 group_security = "セキュリティ"
 stealth_mode = "ポートスキャンを防止（ステルスモード）"
 boottime_filters = "ブートタイムフィルターを有効にする"
 group_advanced = "詳細"
 check_signatures = "アプリのデジタル署名を確認"
-use_hashes = "ファイルハッシュでアプリを識別"
+use_hashes = "変更を検出し、同じ署名の信頼できる更新では権限を維持"
 resolve_addresses = "ネットワークアドレスを解決"
 
 # --- 設定ページ：ブロックリスト ---
@@ -486,6 +509,11 @@ save_failed = "保存できませんでした。%{reason}"
 
 # --- 接続プロンプトダイアログ ---
 [rc_prompt]
+local_proxy = "ローカルプロキシ"
+group_header = "選択したコンポーネントの通信を許可しますか？"
+component = "コンポーネント"
+group_hint = "選択した項目にのみ設定を保存します。他の項目は保留のままです。"
+changed = "アプリが変更されました。通信を再度許可しますか？"
 path = "パス"
 publisher = "発行元"
 remote = "接続先"

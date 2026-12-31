@@ -9,7 +9,7 @@
 
 #[cfg(windows)]
 fn main() {
-    use askwall::gui::connections::{format_speed, process_full_path};
+    use askwall::gui::connections::{Protocol, enumerate, format_speed, process_full_path};
     use askwall::gui::net_meter::NetMeter;
     use std::collections::HashMap;
     use std::time::Duration;
@@ -30,12 +30,11 @@ fn main() {
 
     for round in 0..10 {
         std::thread::sleep(Duration::from_millis(1000));
-        let rates = meter.rates();
-        if round == 0 {
-            continue; // first sample only primes the baseline
-        }
-        let mut rows: Vec<(u32, u64, u64)> =
-            rates.iter().map(|(&pid, &(d, u))| (pid, d, u)).collect();
+        let mut conns = enumerate();
+        let Some(mut rows) = meter.sample_process_rates(&mut conns) else {
+            continue; // first sample or a change of network primes the baseline
+        };
+        rows.retain(|&(_, down, up)| down > 0 || up > 0);
         rows.sort_by_key(|r| std::cmp::Reverse(r.1 + r.2));
         let total_down: u64 = rows.iter().map(|r| r.1).sum();
         let total_up: u64 = rows.iter().map(|r| r.2).sum();
@@ -58,11 +57,10 @@ fn main() {
         }
 
         // Per-endpoint (Connections tab). Spotlight UDP — the new capability.
-        let conns = meter.conn_rates();
         let mut udp: Vec<_> = conns
             .iter()
-            .filter(|((is_udp, _), t)| *is_udp && (t.download > 0 || t.upload > 0))
-            .map(|((_, port), t)| (*port, t.download, t.upload))
+            .filter(|c| c.protocol == Protocol::Udp && (c.download_speed > 0 || c.upload_speed > 0))
+            .map(|c| (c.local.port, c.download_speed, c.upload_speed))
             .collect();
         udp.sort_by_key(|e| std::cmp::Reverse(e.1 + e.2));
         for (port, down, up) in udp.iter().take(4) {

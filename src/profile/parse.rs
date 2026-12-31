@@ -21,7 +21,7 @@ use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 
 use super::{
-    Action, AddressFamily, App, AppKind, Direction, Profile, ProfileKind, Rule, RuleConfig,
+    Action, AddressFamily, App, AppKind, Direction, Profile, ProfileKind, Rule, RuleConfig, UpdateIdentity,
 };
 
 /// Errors surfaced by `parse_str`.
@@ -231,7 +231,16 @@ pub(super) fn parse_user(input: &str) -> Result<Profile, ParseError> {
 }
 
 pub(super) fn validate_user_entries(p: &Profile) -> Result<(), ParseError> {
-    if p.apps.iter().any(|a| a.path.as_os_str().is_empty() || (a.explicit_block && (a.is_enabled || a.timer != 0)))
+    let digest = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if p.apps.iter().any(|a| {
+        a.path.as_os_str().is_empty()
+            || (a.explicit_block && (a.is_enabled || a.timer != 0))
+            || (a.review_change && (a.kind() != AppKind::File || a.is_enabled || a.explicit_block || a.timer != 0))
+            || a.update_identity.as_ref().is_some_and(|id| {
+                a.kind() != AppKind::File || !a.hash.as_deref().is_some_and(digest)
+                    || !digest(&id.key) || id.version == 0
+            })
+    })
         || p.rule_configs.iter().any(|r| r.name.trim().is_empty())
         || p.custom_rules.iter().any(|r| {
             r.name.trim().is_empty() || matches!(r.direction, Direction::Other(_))
@@ -279,8 +288,8 @@ fn validate_unique_apps(
                 return Err(ParseError::DuplicateApplication {
                     first: j + 1,
                     second: i + 1,
-                    conflicting: (app.is_enabled, app.explicit_block, app.timer, &app.hash)
-                        != (other.is_enabled, other.explicit_block, other.timer, &other.hash),
+                    conflicting: (app.is_enabled, app.explicit_block, app.timer, &app.hash, &app.update_identity)
+                        != (other.is_enabled, other.explicit_block, other.timer, &other.hash, &other.update_identity),
                 });
             }
         }
@@ -389,7 +398,8 @@ impl Section {
     fn attributes(self) -> &'static [&'static str] {
         match self {
             Self::Apps => &["path", "is_enabled", "is_silent", "prompt_shown", "explicit_block",
-                "is_undeletable", "timestamp", "timer", "hash", "comment"],
+                "is_undeletable", "timestamp", "timer", "hash", "update_key", "update_version",
+                "review_change", "comment"],
             Self::RulesConfig => &["name", "is_enabled", "apps"],
             _ => &["name", "rule", "rule_local", "dir", "is_block", "protocol", "version", "apps",
                 "is_services", "is_enabled", "os_version", "comment"],
@@ -434,6 +444,14 @@ fn parse_root(e: &BytesStart) -> Result<Profile, ParseError> {
 fn parse_app(e: &BytesStart) -> Result<App, ParseError> {
     let path_str = attr_string(e, "item", "path")?
         .ok_or(ParseError::MissingAttribute { element: "item", attribute: "path" })?;
+    let update_identity = match (
+        attr_string(e, "item", "update_key")?,
+        attr_int_opt::<u64>(e, "item", "update_version")?,
+    ) {
+        (None, None) => None,
+        (Some(key), Some(version)) => Some(UpdateIdentity { key, version }),
+        _ => return Err(ParseError::Invalid("incomplete application update identity")),
+    };
     Ok(App {
         path: PathBuf::from(path_str),
         is_enabled: attr_bool(e, "is_enabled")?.unwrap_or(false),
@@ -444,6 +462,8 @@ fn parse_app(e: &BytesStart) -> Result<App, ParseError> {
         timestamp: attr_int_opt::<i64>(e, "item", "timestamp")?.unwrap_or(0),
         timer: attr_int_opt::<i64>(e, "item", "timer")?.unwrap_or(0),
         hash: attr_string(e, "item", "hash")?,
+        update_identity,
+        review_change: attr_bool(e, "review_change")?.unwrap_or(false),
         comment: attr_string(e, "item", "comment")?,
     })
 }
@@ -688,6 +708,48 @@ mod tests {
         assert_eq!(restored.apps, profile.apps);
         let app = &restored.apps[0];
         assert!(!app.is_enabled && !app.explicit_block && !app.is_silent);
+    }
+
+    #[test]
+    fn update_baseline_and_review_state_survive_a_restart() {
+        let xml = r#"<root type="3" version="5"><apps>
+            <item path="C:\Tools\client.exe" is_enabled="true"/>
+            <item path="C:\Tools\other.exe"/>
+        </apps></root>"#;
+        let mut profile = parse_user(xml).unwrap();
+        assert!(profile.apps.iter().all(|a| a.update_identity.is_none() && !a.review_change));
+        profile.apps[0].hash = Some("a".repeat(64));
+        profile.apps[0].update_identity = Some(UpdateIdentity { key: "b".repeat(64), version: u64::MAX });
+        profile.apps[1].review_change = true;
+        let saved = crate::profile::to_string(&profile);
+        assert_eq!(saved.matches("update_key=").count(), 1);
+        assert_eq!(saved.matches("review_change=").count(), 1);
+        assert_eq!(parse_user(&saved).unwrap(), profile);
+    }
+
+    #[test]
+    fn malformed_upgrade_state_cannot_be_loaded_as_an_allowance() {
+        let sha = "a".repeat(64);
+        for attrs in [
+            format!(r#"hash="{sha}" update_key="{sha}""#),
+            format!(r#"hash="{sha}" update_version="1""#),
+            format!(r#"update_key="{sha}" update_version="1""#),
+            format!(r#"hash="x" update_key="{sha}" update_version="1""#),
+            format!(r#"hash="{sha}" update_key="{}" update_version="1""#, "g".repeat(64)),
+            format!(r#"hash="{sha}" update_key="{sha}" update_version="0""#),
+            r#"review_change="true" is_enabled="true""#.into(),
+            r#"review_change="true" explicit_block="true""#.into(),
+            r#"review_change="true" timer="1""#.into(),
+        ] {
+            let xml = format!(r#"<root type="3" version="5"><apps>
+                <item path="C:\Tools\app.exe" {attrs}/>
+            </apps></root>"#);
+            assert!(parse_user(&xml).is_err(), "accepted {attrs}");
+        }
+        let xml = format!(r#"<root type="3" version="5"><apps>
+            <item path="Dnscache" hash="{sha}" update_key="{sha}" update_version="1"/>
+        </apps></root>"#);
+        assert!(parse_user(&xml).is_err());
     }
 
     #[test]

@@ -16,6 +16,8 @@ With protection and network alerts on, AskWall prompts once when it first blocks
 
 Closing the prompt without deciding leaves the current rules in effect. It neither grants access nor triggers repeat alerts. Find the app in **Apps → Pending** to allow or block it later. Connection prompts appear without stealing focus. Click a prompt to bring it forward. The path starts unselected and can be selected and copied.
 
+When several components of one installation connect together, AskWall can show up to five files in one prompt if they share a verified signing certificate. Review each relative path and destination. **Allow** and **Block** apply only to the checked files. Unchecked files stay pending. Standalone tools, unverified components and changed files requiring review are handled individually.
+
 Click **Refresh** on the toolbar or press F5 to refresh only the current view without dismissing pending connection prompts, rereading the profile or reinstalling filters. **File → Reload profile** reads the profile from disk. Once it passes validation, AskWall cancels pending prompts and reinstalls the filters if protection is on.
 
 When protection is off, groups such as **Saved · Block** show saved choices. AskWall’s app rules are inactive. If the toolbar says **Protection unverified**, choose **Check protection status** from the tray menu. Until the check succeeds, group labels cannot tell you whether traffic is being allowed or blocked.
@@ -44,13 +46,35 @@ With no existing settings, AskWall enables network alerts, silences them in full
 - You can enable **Save firewall events to a file** independently. The default file is `%APPDATA%\AskWall\AskWall.log`, or `AskWall.log` next to `AskWall.exe` in portable mode. You can change the path under **Settings → Logs**. When running as administrator, AskWall writes to the default path if you choose a location outside the data folder.
 - Use the tray menu to open or clear the event log or the error log. **Clear log** permanently clears the events shown in the app and the contents of the log file. Clearing the error log affects only that log.
 
+## Managing components and upgrades
+
+**Apps** groups components of one installation when their publishers and verified signing certificates match. For software under Program Files with no registered install folder, AskWall also checks the product name, version and folder structure to recognize components in different subfolders of the same version directory. Different products with the same publisher and version stay separate. Shared Windows hosts always stay separate.
+
+Expand a row to see each file. A partial check means that only some components have access. Group actions cover only the components listed at that time. Each group counts as one item whether expanded or collapsed. Search results show and count individual matching files.
+
+With change detection on, an upgrade at the same path uses the same row. AskWall keeps the decision when the signing certificate, product and original filename match the saved identity and the file version increases. Temporary access keeps its original deadline. If a changed executable cannot be verified, a previous grant needs review. Blocked programs stay blocked.
+
+When AskWall discovers a new executable in a higher numbered version folder, it can replace a single old row if the old file is confirmed missing and the rest of the path matches. The same identity checks apply. Folder names may include a numeric revision, such as `4.18.26110.10-0`. The original decision and any temporary access deadline stay in effect. Versions that still coexist keep separate decisions. Ambiguous matches, protected entries and rule references prevent automatic moves. A new helper does not inherit another component's access.
+
+AskWall checks for changes at startup and every ten minutes while running. When loading a profile or enabling hash checks, AskWall can verify an ordinary app’s missing signing identity only if the current file still matches its saved hash. If verification fails, an allowed app may need a new decision after an upgrade. Windows hosts updated in place keep their original row. Refreshing the list only updates displayed details.
+
+**Missing files** is collapsed at the bottom. When you enable protection or rebuild the rules, Windows may report that it cannot find an allowed app. If AskWall confirms the local executable is gone, it keeps your decision and skips that permit so other rules can take effect. This exception excludes blocks, temporary grants, protected entries and paths AskWall cannot verify.
+
+Choose **Edit → Remove entries for missing files** to review up to ten paths at a time. Removal clears saved decisions and leaves files on disk untouched. Cleanup skips inaccessible or offline paths, protected or referenced entries, open prompts and temporary grants.
+
 ## Identifying apps and reading network activity
 
-The first connection prompt shows the app name when available, along with the icon, publisher and actual executable path. In **Apps**, **Name** uses the file description, an exact installation match or the product name, then the filename if no useful label exists. Duplicate names include the filename or, for identical filenames, the containing folder. Check the **Path** column or properties for the full path, or clear **View → Show short names**. You can search by name, original filename, publisher, version or path.
+The first connection prompt shows the app name when available, along with the icon, publisher and actual executable path. In **Apps**, **Name** uses the file description, an exact installation match or the product name, then the filename if no useful label exists. Duplicate names include the filename. If the filenames also match, AskWall shows the install folder or subfolder within one installation, or enough of the path to distinguish separate installations. Check the **Path** column or properties for the full path, or clear **View → Show short names**. You can search by name, original filename, publisher, version or path.
+
+If a helper has no icon, AskWall can use the registered launcher icon for a uniquely identified installation under Program Files. Check the actual path before deciding. The icon does not transfer any permissions.
 
 **Unverified** means the publisher name came from installation metadata or the file itself. **Unknown** means no publisher name was available. AskWall can check signatures using the local certificate cache. A verified signature alone cannot guarantee safe behavior.
 
-With protection on, an explicit block on a regular app takes priority over AskWall allow rules. If the loopback exception is enabled, local communication on the same PC can still work. Earlier muted entries retain their previous policy. Choose **Block** to record an explicit denial.
+With protection on, an explicit block on a regular app takes priority over AskWall allow rules. With the loopback exception on, ordinary communication on the same PC can still work. Earlier muted entries retain their previous policy. Choose **Block** to record an explicit denial.
+
+**Local proxy** in a prompt identifies the proxy endpoint. Your choice applies to the requesting app. The proxy program still needs its own network access. AskWall applies the usual outbound rules to TCP connections to loopback addresses and ports explicitly listed in Windows proxy settings or inherited at launch through `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`. It recognizes `localhost`, IPv4 loopback and `::1`. It does not inspect private app settings, run proxy scripts or identify arbitrary tunnels.
+
+Keep AskWall running in the tray to detect Windows proxy changes. Allow a few seconds for rules to update. Reconnect the client to test a new setting. Existing connections can stay open. After a complete exit the last installed rules remain in effect until updated.
 
 The **System hosts · Managed per service** group appears only in **Apps**, below the regular app groups. Double-click a host process to view its connections. Right-click it and choose **View related services** to see services using the same executable path. Clear the search to see all entries. Several services can share one process, so a matching path alone cannot tell you which service made a connection.
 
@@ -58,11 +82,13 @@ Checking a system host asks you to confirm access for the entire host. Uncheckin
 
 **Services** and **Store apps** show only the name and path. Automatic sizing controls whether columns are measured from their contents. Wider windows give spare space to text columns. Manually resized columns keep their widths. If the saved column count differs from the current one, that page starts with its default layout. Network rules are unaffected.
 
-**Apps** groups TCP/UDP download and upload rates by executable path. Rates include traffic to and from other devices on the LAN or internet. They exclude loopback, traffic between this PC’s own adapter addresses and traffic with unknown addresses. If all sampled traffic is confirmed to stay on this PC, the interface reads **On-device traffic** and both rates show `0 B/s`. The interface list may also include idle connections. Rates stay blank when no data is available.
+**Apps** groups TCP/UDP download and upload rates by executable path. Rates include traffic to and from other devices on the LAN or internet. They exclude loopback, traffic between this PC’s own adapter addresses and traffic with unknown addresses. For ordinary on-device traffic alone, the interface reads **On-device traffic** and both rates show `0 B/s`. Rates stay blank when no data is available.
 
-With a local proxy, external traffic counts toward the proxy process that sends or receives it. App rates do not measure total adapter traffic or prove the firewall allowed a connection. **Connections** still shows rates per connection.
+**Local proxy** indicates an established outbound TCP connection to a recognized proxy on this PC. If the app or group also has direct connections, their adapters appear alongside the label. Connections can be idle. External traffic through the proxy counts only toward the proxy process. App rates do not measure total adapter traffic or prove the firewall allowed a connection. **Connections** still shows rates per connection.
 
 In **Connections**, a blue highlight marks an established TCP connection to a different device by default. Check the rates to see whether data is moving. Listeners, loopback connections and connections in TIME_WAIT have no such highlight.
+
+TCP direction identifies the initiator when known. UDP shows the observed peer and whether data was sent, received or both. **Recent activity** includes sampled exchanges that no longer match a live connection. These entries cannot be closed. The view is a limited snapshot and can miss short exchanges.
 
 ## Testing, upgrades and backups
 
@@ -72,7 +98,7 @@ Before upgrading, exit AskWall and back up settings and rules together. The stan
 
 Earlier builds did not record which apps had already shown a prompt. After upgrading, each app still under **Pending** may prompt once more on its next eligible connection. Saved allow and block decisions are preserved. Muted entries without an explicit block decision remain unchanged. Pages with a different column count revert to their default widths and order. Other pages retain their layouts.
 
-**Do not open the updated profile in an older build.** Earlier builds cannot read the new alert state and may fail to load the rules. To roll back, exit AskWall and save a separate copy of your current data. Restore the old executable and its matching pre-upgrade settings and rules before starting it. Restoring the backup discards later changes. Review those changes and verify which filters are actually active.
+**Do not open the updated profile in an older build.** Earlier builds may reject saved executable identities or alert state and may fail to load the rules. To roll back, exit AskWall and save a separate copy of your current data. Restore the old executable and its matching pre-upgrade settings and rules before starting it. Restoring the backup discards later changes. Review those changes and verify which filters are actually active.
 
 Keep a copy of your existing profile before importing rules. AskWall copies the rules into its own data directory. Resolve any decryption errors or conflicting duplicate entries before switching.
 

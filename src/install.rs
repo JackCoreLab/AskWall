@@ -15,7 +15,7 @@
 // Windows-only because it sits on top of `wfp`.
 
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWP_CONDITION_FLAG_IS_APPCONTAINER_LOOPBACK, FWP_CONDITION_FLAG_IS_INBOUND_PASS_THRU,
@@ -37,6 +37,8 @@ use crate::rules::{self, AddrSpec, RuleClause};
 use crate::wfp::condition::{FilterCondition, IpProto};
 use crate::wfp::filter::{self, FilterAction};
 use crate::wfp::{CleanupReport, WfpEngine, WfpError, provider, sublayer};
+
+pub(crate) mod proxy;
 
 /// Stable provider GUID — randomly generated, hardcoded so that
 /// `-install` (which creates the provider) and `-uninstall` (which
@@ -219,16 +221,14 @@ fn parse_sid_string(s: &str) -> Option<Vec<u8>> {
 }
 
 /// Sublayer weight. Matches the upstream `FW_SUBLAYER_WEIGHT`
-/// (simplewall-master/src/wfp.h:19) — the maximum — so amwall's
-/// sublayer wins cross-sublayer arbitration rather than being vetoed by
-/// a higher-weight sublayer from another security product. Was 0x4000,
-/// which left amwall's blocks overridable by any sublayer in
-/// 0x4001..=0xFFFF. Security audit finding A.
+/// (simplewall-master/src/wfp.h:19). This orders sublayers. A normal
+/// app permit can still be blocked by a different firewall.
 const SUBLAYER_WEIGHT: u16 = 0xFFFF;
 
 /// Errors surfaced by `install_profile`.
 #[derive(Debug)]
 pub enum InstallError {
+    ProxySettings(std::io::Error),
     /// A WFP-layer call (provider/sublayer/filter add) failed.
     Wfp(WfpError),
     /// A rule-string attribute (`rule` / `rule_local`) didn't parse.
@@ -261,6 +261,7 @@ impl std::fmt::Display for InstallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Wfp(e) => write!(f, "wfp: {e}"),
+            Self::ProxySettings(e) => write!(f, "Cannot read local proxy settings: {e}"),
             Self::RuleParse { rule_name, source } => {
                 write!(f, "rule `{rule_name}`: {source}")
             }
@@ -301,9 +302,11 @@ impl From<WfpError> for InstallError {
 /// Counts returned by `install_profile`.
 #[derive(Debug, Clone, Default)]
 pub struct InstallReport {
+    /// Only a committed GUI policy with a loopback exemption needs tracking.
+    pub(crate) local_proxies: Option<proxy::Endpoints>,
     /// Number of filters successfully installed.
     pub filters_added: u32,
-    /// Rules disabled by the effective profile or group selection.
+    /// Disabled rules and saved permits for confirmed missing executables.
     pub rules_skipped: u32,
     /// Enabled permits which could not be compiled. Never reported as
     /// disabled or as a fully successful install.
@@ -318,6 +321,15 @@ pub struct InstallReport {
 }
 
 impl InstallReport {
+    fn record_app_filters(&mut self, counts: PerAppCounts) {
+        self.filters_added += counts.added;
+        self.rules_skipped += counts.missing;
+        self.rules_failed += counts.failures;
+        if self.first_failure.is_none() {
+            self.first_failure = counts.first_failure;
+        }
+    }
+
     fn record_failure(&mut self, detail: String) {
         eprintln!("AskWall: {detail}");
         self.rules_failed += 1;
@@ -424,9 +436,7 @@ pub struct GlobalRulesConfig {
     /// catch-all is a Block; otherwise a Permit. See
     /// `install_default_deny` / upstream `wfp.c:2458`.
     pub block_inbound: bool,
-    /// Permit traffic to/from 127.0.0.0/8 (v4) and ::1/128 (v6).
-    /// Above per-app permits in weight so loopback always works
-    /// even when the app's outbound rule is Block.
+    /// Exempt kernel-tagged local IPC, except outbound TCP to a local proxy.
     pub allow_loopback: bool,
     /// Permit IPv6 essentials: protocol-41 (6to4) plus ICMPv6
     /// router/neighbor discovery (types 133-136) at the RECV_ACCEPT
@@ -598,6 +608,10 @@ pub fn install_with_internal(
     // provider+sublayer Add calls below benefit. Any `?`-style
     // early return drops the guard, which aborts; only the
     // explicit `commit()` at the end persists.
+    // Read before opening a transaction. A failed query must not replace
+    // a working proxy policy with an unrestricted loopback exception.
+    let local_proxies = global_rules.allow_loopback.then(proxy::current)
+        .transpose().map_err(InstallError::ProxySettings)?;
     let tx = engine.transaction_begin()?;
     // Enumeration and removal share the write transaction with installation.
     // Any early return leaves the previous objects intact.
@@ -620,7 +634,7 @@ pub fn install_with_internal(
         &SUBLAYER_KEY,
     )?;
 
-    let mut report = InstallReport::default();
+    let mut report = InstallReport { local_proxies, ..InstallReport::default() };
 
     // 1. User custom rules.
     for rule in &user_profile.custom_rules {
@@ -737,7 +751,7 @@ pub fn install_with_internal(
     }
 
     // 4. Per-app decisions, including explicit blocks in both policy modes.
-    let mut app_filters = install_per_app_filters_at(
+    let app_filters = install_per_app_filters_at(
         engine,
         &user_profile.apps,
         persistent,
@@ -745,11 +759,6 @@ pub fn install_with_internal(
         APP_PERMIT_TARGET,
         Some(global_rules),
     )?;
-    report.filters_added += app_filters.added;
-    if let Some(detail) = app_filters.first_failure.take() {
-        report.first_failure.get_or_insert(detail);
-    }
-    report.rules_failed += app_filters.skipped;
 
     // 5. Default catch-all at FW_WEIGHT_LOWEST. Its action per
     //    direction follows the Settings -> Rules Block toggles;
@@ -768,6 +777,7 @@ pub fn install_with_internal(
         engine,
         persistent,
         global_rules,
+        report.local_proxies.as_ref(),
         &mut report.filter_ids.global_rules,
     )?;
 
@@ -790,12 +800,12 @@ pub fn install_with_internal(
     }
 
     app_filters.check_deadline(crate::decisions::now())?;
+    report.record_app_filters(app_filters);
     report.finish(previous.filters_deleted > 0, || tx.commit())
 }
 
 /// Install the optional Settings → Rules filters per the
-/// per-toggle config. Each enabled flag emits 2-4 filters at
-/// higher weight than per-app permits. See `GlobalRulesConfig`
+/// per-toggle config. See `GlobalRulesConfig`
 /// for the per-flag semantics. Stealth lives in its own helper
 /// because it needs distinct categorization for the
 /// `exclude_stealth` flag.
@@ -803,182 +813,36 @@ fn install_global_rules(
     engine: &WfpEngine,
     persistent: bool,
     cfg: &GlobalRulesConfig,
+    local_proxies: Option<&proxy::Endpoints>,
     ids: &mut Vec<u64>,
 ) -> Result<u32, InstallError> {
-    use crate::wfp::condition::FilterCondition;
-    use std::net::{Ipv4Addr, Ipv6Addr};
-
     let mut count = 0u32;
 
-    // NOTE: the "Block outbound/inbound for all" toggles are NOT
-    // installed here. They select the ACTION of the FW_WEIGHT_LOWEST
-    // catch-all in `install_default_deny` (see call site + upstream
-    // wfp.c:2390-2493). A separate high-weight block-all here would
-    // outrank per-app permits and block whitelisted apps.
-
-    // Allow loopback — mirrors upstream simplewall wfp.c:1806-1960.
-    // Two parts, both at FW_WEIGHT_HIGHEST_IMPORTANT:
-    //   1. A flag permit for traffic the kernel tags as loopback or
-    //      appcontainer-loopback (own-IP localhost, UWP loopback), at
-    //      all four ALE layers (wfp.c:1811-1877).
-    //   2. A CIDR allow-list of local/private/reserved/link-local/
-    //      multicast ranges (wfp.c:1730-1761), keyed on the REMOTE
-    //      address at the CONNECT layer and the LOCAL address at the
-    //      RECV_ACCEPT layer -- so inbound is matched on OUR address,
-    //      not the peer's. CRITICAL: each CIDR permit ALSO carries the
-    //      loopback-flag condition (fwfc[0], count=2 in upstream
-    //      wfp.c:1884-1958). Without it the permit is address-only and
-    //      unconditionally allows ALL traffic to/from those ranges at
-    //      HIGHEST_IMPORTANT, defeating default-deny and overriding
-    //      user/blocklist blocks for the entire RFC1918/link-local/
-    //      multicast space. The flag AND address only fires for
-    //      kernel-tagged loopback traffic (as upstream intends).
-    // The old code installed only 127/8 + ::1 and keyed BOTH layers on
-    // the remote address (wrong for RECV_ACCEPT). Upstream's `[::]/0`
-    // entry is deliberately OMITTED: parsed with prefix 0 it is a /0
-    // match-all, so as a permit at HIGHEST_IMPORTANT it would allow ALL
-    // IPv6 and nullify the IPv6 blocklist / user blocks -- a
-    // firewall-correctness bug (Fable sweep finding #5).
-    if cfg.allow_loopback {
-        // 1. (appcontainer-)loopback flag permit.
-        let loop_flags = FilterCondition::FlagsAnySet(
-            FWP_CONDITION_FLAG_IS_LOOPBACK | FWP_CONDITION_FLAG_IS_APPCONTAINER_LOOPBACK,
-        );
-        for layer in &[
-            FWPM_LAYER_ALE_AUTH_CONNECT_V4,
-            FWPM_LAYER_ALE_AUTH_CONNECT_V6,
-            FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
-            FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
+    // The kernel flag already includes the previous flag + CIDR permits.
+    // Installing either blanket permit on CONNECT would also exempt proxies.
+    if let Some(targets) = local_proxies {
+        for (layer, v6, outbound) in [
+            (FWPM_LAYER_ALE_AUTH_CONNECT_V4, false, true),
+            (FWPM_LAYER_ALE_AUTH_CONNECT_V6, true, true),
+            (FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, false, false),
+            (FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, true, false),
         ] {
-            let f = filter::add(
-                engine,
-                "AskWall allow-loopback-flags",
-                "AskWall: Allow loopback (kernel loopback flag)",
-                layer,
-                &SUBLAYER_KEY,
-                Some(&PROVIDER_KEY),
-                std::slice::from_ref(&loop_flags),
-                FilterAction::Permit,
-                persistent,
-                filter::weight::HIGHEST_IMPORTANT,
-            )?;
-            ids.push(f.runtime_id());
-            count += 1;
-        }
-
-        // 2a. IPv4 loopback/local CIDR list.
-        const LOOPBACK_V4: &[(Ipv4Addr, u8)] = &[
-            (Ipv4Addr::new(0, 0, 0, 0), 8),
-            (Ipv4Addr::new(10, 0, 0, 0), 8),
-            (Ipv4Addr::new(100, 64, 0, 0), 10),
-            (Ipv4Addr::new(127, 0, 0, 0), 8),
-            (Ipv4Addr::new(169, 254, 0, 0), 16),
-            (Ipv4Addr::new(172, 16, 0, 0), 12),
-            (Ipv4Addr::new(192, 0, 0, 0), 24),
-            (Ipv4Addr::new(192, 0, 2, 0), 24),
-            (Ipv4Addr::new(192, 88, 99, 0), 24),
-            (Ipv4Addr::new(192, 168, 0, 0), 16),
-            (Ipv4Addr::new(198, 18, 0, 0), 15),
-            (Ipv4Addr::new(198, 51, 100, 0), 24),
-            (Ipv4Addr::new(203, 0, 113, 0), 24),
-            (Ipv4Addr::new(224, 0, 0, 0), 4),
-            (Ipv4Addr::new(240, 0, 0, 0), 4),
-            (Ipv4Addr::new(255, 255, 255, 255), 32),
-        ];
-        for &(addr, prefix) in LOOPBACK_V4 {
-            let remote = FilterCondition::RemoteAddrV4 {
-                addr,
-                prefix: Some(prefix),
-            };
-            let f = filter::add(
-                engine,
-                "AskWall allow-loopback-v4",
-                "AskWall: Allow loopback (v4 remote)",
-                &FWPM_LAYER_ALE_AUTH_CONNECT_V4,
-                &SUBLAYER_KEY,
-                Some(&PROVIDER_KEY),
-                &[loop_flags.clone(), remote],
-                FilterAction::Permit,
-                persistent,
-                filter::weight::HIGHEST_IMPORTANT,
-            )?;
-            ids.push(f.runtime_id());
-            count += 1;
-
-            let local = FilterCondition::LocalAddrV4 {
-                addr,
-                prefix: Some(prefix),
-            };
-            let f = filter::add(
-                engine,
-                "AskWall allow-loopback-v4",
-                "AskWall: Allow loopback (v4 local)",
-                &FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
-                &SUBLAYER_KEY,
-                Some(&PROVIDER_KEY),
-                &[loop_flags.clone(), local],
-                FilterAction::Permit,
-                persistent,
-                filter::weight::HIGHEST_IMPORTANT,
-            )?;
-            ids.push(f.runtime_id());
-            count += 1;
-        }
-
-        // 2b. IPv6 loopback/local CIDR list ([::]/0 omitted, see above).
-        const LOOPBACK_V6: &[(Ipv6Addr, u8)] = &[
-            (Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 0), 128),
-            (Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 1), 128),
-            (Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0, 0), 96),
-            (Ipv6Addr::new(0, 0, 0, 0, 0xffff, 0, 0, 0), 96),
-            (Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96),
-            (Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64),
-            (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),
-            (Ipv6Addr::new(0x2001, 0x20, 0, 0, 0, 0, 0, 0), 28),
-            (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32),
-            (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16),
-            (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),
-            (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),
-            (Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
-        ];
-        for &(addr, prefix) in LOOPBACK_V6 {
-            let remote = FilterCondition::RemoteAddrV6 {
-                addr,
-                prefix: Some(prefix),
-            };
-            let f = filter::add(
-                engine,
-                "AskWall allow-loopback-v6",
-                "AskWall: Allow loopback (v6 remote)",
-                &FWPM_LAYER_ALE_AUTH_CONNECT_V6,
-                &SUBLAYER_KEY,
-                Some(&PROVIDER_KEY),
-                &[loop_flags.clone(), remote],
-                FilterAction::Permit,
-                persistent,
-                filter::weight::HIGHEST_IMPORTANT,
-            )?;
-            ids.push(f.runtime_id());
-            count += 1;
-
-            let local = FilterCondition::LocalAddrV6 {
-                addr,
-                prefix: Some(prefix),
-            };
-            let f = filter::add(
-                engine,
-                "AskWall allow-loopback-v6",
-                "AskWall: Allow loopback (v6 local)",
-                &FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
-                &SUBLAYER_KEY,
-                Some(&PROVIDER_KEY),
-                &[loop_flags.clone(), local],
-                FilterAction::Permit,
-                persistent,
-                filter::weight::HIGHEST_IMPORTANT,
-            )?;
-            ids.push(f.runtime_id());
-            count += 1;
+            for conditions in proxy::permits(targets, v6, outbound) {
+                let f = filter::add(
+                    engine,
+                    "AskWall allow-loopback-flags",
+                    "AskWall: Local communication except outbound proxy connections",
+                    &layer,
+                    &SUBLAYER_KEY,
+                    Some(&PROVIDER_KEY),
+                    &conditions,
+                    FilterAction::Permit,
+                    persistent,
+                    filter::weight::HIGHEST_IMPORTANT,
+                )?;
+                ids.push(f.runtime_id());
+                count += 1;
+            }
         }
     }
 
@@ -1259,7 +1123,7 @@ fn install_app_permit_at(
         None,
     )?;
     counts.check_deadline(crate::decisions::now())?;
-    if counts.added != APP_PERMIT_LAYERS.len() as u32 || counts.skipped != 0 {
+    if counts.added != APP_PERMIT_LAYERS.len() as u32 || counts.failures != 0 {
         return Err(InstallError::AppPermitIncomplete {
             app_path: app.path.clone(),
             filters_added: counts.added,
@@ -1276,11 +1140,19 @@ pub(crate) fn uses_service_policy(app: &crate::profile::App) -> bool {
     match app.kind() {
         AppKind::Service => true,
         AppKind::Uwp => false,
-        AppKind::File => is_system_host(&app.resolved_path(), crate::paths::system_windows_dir),
+        AppKind::File => matches_system_host(
+            &app.resolved_path(),
+            crate::paths::system_windows_dir,
+            crate::package_identity::same_application,
+        ),
     }
 }
 
-fn is_system_host(path: &std::path::Path, windows_dir: impl FnOnce() -> Option<PathBuf>) -> bool {
+fn matches_system_host(
+    path: &Path,
+    windows_dir: impl FnOnce() -> Option<PathBuf>,
+    matches: impl Fn(&Path, &Path) -> bool,
+) -> bool {
     let Some(name) = path.file_name().and_then(|s| s.to_str()) else { return false };
     let canonical = name.to_ascii_lowercase();
     let relative = match canonical.as_str() {
@@ -1293,7 +1165,7 @@ fn is_system_host(path: &std::path::Path, windows_dir: impl FnOnce() -> Option<P
     };
     let Some(root) = windows_dir() else { return false };
     ["System32", "SysWOW64"].iter().any(|dir| {
-        crate::package_identity::same_application(path, &root.join(dir).join(&relative))
+        matches(path, &root.join(dir).join(&relative))
     })
 }
 
@@ -1326,13 +1198,21 @@ fn app_filter_plan<'a>(
     Some((FilterAction::Block, denied, filter::weight::APP))
 }
 
-fn app_loopback_exception(weight: u8, defaults: Option<&GlobalRulesConfig>) -> Option<FilterCondition> {
-    // Never depend on WFP's tie-breaker between a block and a loopback
-    // permit. Only kernel-tagged loopback is local, not arbitrary LAN traffic.
-    (weight == filter::weight::APP_BLOCK && defaults.is_some_and(|cfg| cfg.allow_loopback))
-        .then_some(FilterCondition::FlagsNoneSet(
-            FWP_CONDITION_FLAG_IS_LOOPBACK | FWP_CONDITION_FLAG_IS_APPCONTAINER_LOOPBACK,
-        ))
+fn app_layer_plan(
+    weight: u8, layer: &GUID, defaults: Option<&GlobalRulesConfig>,
+) -> (u8, Option<FilterCondition>) {
+    if weight != filter::weight::APP_BLOCK || !defaults.is_some_and(|cfg| cfg.allow_loopback) {
+        return (weight, None);
+    }
+    // A blanket loopback exclusion here would let a blocked app reach the
+    // proxy when the outbound default is Allow. Only ordinary IPC may win.
+    if *layer == FWPM_LAYER_ALE_AUTH_CONNECT_V4 || *layer == FWPM_LAYER_ALE_AUTH_CONNECT_V6 {
+        return (filter::weight::APP_CONNECT_BLOCK, None);
+    }
+    // Inbound blocks must still outrank the IPv6 control permits at 14.
+    (weight, Some(FilterCondition::FlagsNoneSet(
+        FWP_CONDITION_FLAG_IS_LOOPBACK | FWP_CONDITION_FLAG_IS_APPCONTAINER_LOOPBACK,
+    )))
 }
 
 fn install_per_app_filters_at(
@@ -1411,21 +1291,19 @@ fn install_per_app_filters_at(
             }
         };
 
-        // A missing binary may make a permit unavailable before any
-        // layer has been staged. Report that separately from a missing
-        // block or a partial write, both of which require rollback.
         let display = app
             .path
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| app.path.display().to_string());
-        if let Some(exception) = app_loopback_exception(weight, defaults) {
-            conds.push(exception);
-        }
         let verb = if blocking { "Block" } else { "Allow" };
         let name = format!("{verb} {display}");
         let persistent = counts.filter_lifetime(app, action, persistent);
+        let base_len = conds.len();
         for (idx, layer) in layers.iter().enumerate() {
+            let (weight, exception) = app_layer_plan(weight, layer, defaults);
+            conds.truncate(base_len);
+            conds.extend(exception);
             let result = filter::add(
                 engine,
                 &name,
@@ -1443,12 +1321,10 @@ fn install_per_app_filters_at(
                     ids.push(f.runtime_id());
                     counts.added += 1;
                 }
-                Err(e @ WfpError::AppIdFromFileName(_))
+                Err(WfpError::AppIdFromFileName(status))
                     if idx == 0 && defaults.is_some() && !blocking => {
-                    // Only a path-resolution error before any layer was
-                    // staged is local to this app. Engine errors are fatal.
-                    let resolved = app.resolved_path();
-                    counts.failed(format!("{}: {e}", resolved.display()));
+                    // Full rebuild only, before any layer for this permit was staged.
+                    counts.unavailable_permit(app, status);
                     break;
                 }
                 Err(e) => {
@@ -1466,7 +1342,8 @@ fn install_per_app_filters_at(
 #[derive(Default)]
 struct PerAppCounts {
     added: u32,
-    skipped: u32,
+    missing: u32,
+    failures: u32,
     first_failure: Option<String>,
     first_deadline: Option<i64>,
 }
@@ -1495,9 +1372,32 @@ impl PerAppCounts {
         Ok(())
     }
 
+    fn unavailable_permit(&mut self, app: &crate::profile::App, status: u32) {
+        use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, WIN32_ERROR};
+
+        let path = app.resolved_path();
+        // An updater may have removed the entire staging directory. Keep the
+        // decision, but only omit the permit after independently verifying absence.
+        if matches!(WIN32_ERROR(status), ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+            && app.kind() == crate::profile::AppKind::File
+            && !app.is_undeletable
+            && app.timer == 0
+            && crate::package_identity::definitely_missing(&path)
+            // A missing host has no file ID. A case-insensitive path match is
+            // enough to exclude it from skipping, never to grant host privileges.
+            && !matches_system_host(
+                &path, crate::paths::system_windows_dir, crate::package_identity::folded_eq,
+            )
+        {
+            self.missing += 1;
+        } else {
+            self.failed(format!("{}: {}", path.display(), WfpError::AppIdFromFileName(status)));
+        }
+    }
+
     fn failed(&mut self, detail: String) {
         eprintln!("AskWall: {detail}");
-        self.skipped += 1;
+        self.failures += 1;
         self.first_failure.get_or_insert(detail);
     }
 }
@@ -2144,6 +2044,61 @@ mod tests {
     use crate::rules::{AddrSpec, PortSpec};
 
     #[test]
+    fn removed_updater_permits_do_not_prevent_first_install_or_replacement() {
+        let mut app = test_app();
+        let base = app.path.with_extension("removed-update");
+        for replacing in [false, true] {
+            let mut counts = PerAppCounts { added: 4, ..Default::default() };
+            for (path, status) in [
+                (base.join(r"bak\upgrade.exe"), 3),
+                (base.join(r"bak\aria2c.exe"), 3),
+                (base.with_extension("missing.exe"), 2),
+            ] {
+                app.path = path;
+                counts.unavailable_permit(&app, status);
+                assert!(app.is_enabled);
+            }
+            let mut report = InstallReport::default();
+            report.record_app_filters(counts);
+            let mut committed = false;
+            let report = report.finish(replacing, || {
+                committed = true;
+                Ok(())
+            }).unwrap();
+            assert!(committed);
+            assert_eq!((report.filters_added, report.rules_skipped, report.rules_failed), (4, 3, 0));
+            assert!(report.first_failure.is_none());
+        }
+    }
+
+    #[test]
+    fn missing_permits_never_mask_unresolved_or_protected_entries() {
+        let mut app = test_app();
+        let mut counts = PerAppCounts::default();
+        counts.unavailable_permit(&app, 2); // The file exists again.
+        app.path = app.path.with_extension("missing.exe");
+        counts.unavailable_permit(&app, 3);
+        counts.unavailable_permit(&app, 5); // Access denied, even on an absent path.
+        app.is_undeletable = true;
+        counts.unavailable_permit(&app, 2);
+        app.is_undeletable = false;
+        app.timer = i64::MAX;
+        counts.unavailable_permit(&app, 3);
+        app.timer = 0;
+        for path in [r"\\host\share\app.exe", "Dnscache", "S-1-15-2-42"] {
+            app.path = PathBuf::from(path);
+            counts.unavailable_permit(&app, 3);
+        }
+        let mut report = InstallReport::default();
+        report.record_app_filters(counts);
+        assert_eq!(report.rules_skipped, 1);
+        assert!(matches!(
+            report.finish(true, || panic!("invalid update committed")),
+            Err(InstallError::Incomplete { failed: 7, applied: None, .. })
+        ));
+    }
+
+    #[test]
     fn incomplete_replacement_never_commits_or_publishes_candidate_ids() {
         let mut report = InstallReport::default();
         report.record_failure("unresolved permit".into());
@@ -2224,13 +2179,22 @@ mod tests {
                 assert_eq!(weight, filter::weight::APP_BLOCK);
                 assert_eq!(layers, &APP_PERMIT_LAYERS[..]);
                 defaults.allow_loopback = true;
-                assert!(matches!(
-                    app_loopback_exception(weight, Some(&defaults)),
-                    Some(FilterCondition::FlagsNoneSet(mask))
-                        if mask == (FWP_CONDITION_FLAG_IS_LOOPBACK | FWP_CONDITION_FLAG_IS_APPCONTAINER_LOOPBACK)
-                ));
+                for layer in &APP_PERMIT_LAYERS[..2] {
+                    assert!(matches!(app_layer_plan(weight, layer, Some(&defaults)),
+                        (filter::weight::APP_CONNECT_BLOCK, None)));
+                }
+                for layer in &APP_PERMIT_LAYERS[2..] {
+                    assert!(matches!(
+                        app_layer_plan(weight, layer, Some(&defaults)),
+                        (filter::weight::APP_BLOCK, Some(FilterCondition::FlagsNoneSet(mask)))
+                            if mask == (FWP_CONDITION_FLAG_IS_LOOPBACK | FWP_CONDITION_FLAG_IS_APPCONTAINER_LOOPBACK)
+                    ));
+                }
                 defaults.allow_loopback = false;
-                assert!(app_loopback_exception(weight, Some(&defaults)).is_none());
+                for layer in APP_PERMIT_LAYERS {
+                    assert!(matches!(app_layer_plan(weight, &layer, Some(&defaults)),
+                        (filter::weight::APP_BLOCK, None)));
+                }
             }
             crate::decisions::choose(&mut app, true);
             assert!(matches!(
@@ -2241,22 +2205,33 @@ mod tests {
     }
 
     #[test]
+    fn missing_host_paths_stay_protected_regardless_of_case() {
+        let root = || Some(PathBuf::from(r"Z:\OS"));
+        for path in [r"z:\os\system32\SVCHOST.EXE", r"Z:\OS\syswow64\WBEM\WmiPrvSE.exe"] {
+            assert!(matches_system_host(Path::new(path), root, crate::package_identity::folded_eq));
+        }
+        assert!(!matches_system_host(
+            Path::new(r"Z:\Apps\svchost.exe"), root, crate::package_identity::folded_eq,
+        ));
+    }
+
+    #[test]
     fn only_verified_windows_host_paths_keep_service_exceptions() {
-        use std::path::Path;
+        use crate::package_identity::same_application;
         let root = || Some(PathBuf::from(r"Z:\OS"));
         for path in [
             r"Z:\OS\System32\svchost.exe", r"Z:\OS\SysWOW64\dllhost.exe",
             r"Z:\OS\System32\lsass.exe", r"Z:\OS\System32\wbem\wmiprvse.exe",
             r"Z:\OS\System32\ntoskrnl.exe",
         ] {
-            assert!(is_system_host(Path::new(path), root), "{path}");
+            assert!(matches_system_host(Path::new(path), root, same_application), "{path}");
         }
         for path in [
             r"Z:\Users\svchost.exe", r"Z:\OS\System32\client.exe", r"D:\Apps\svchost.exe",
             r"X:\OS\System32\svchost.exe", r"Z:\OS\System32\Temp\lsass.exe",
             r"Z:\OS\System32\wbem\svchost.exe",
         ] {
-            assert!(!is_system_host(Path::new(path), root), "{path}");
+            assert!(!matches_system_host(Path::new(path), root, same_application), "{path}");
         }
     }
 
@@ -2402,6 +2377,8 @@ mod tests {
             timestamp: 0,
             timer: 0,
             hash: None,
+            update_identity: None,
+            review_change: false,
             comment: None,
         }
     }

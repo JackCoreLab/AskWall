@@ -11,9 +11,16 @@ pub fn now() -> i64 {
 /// switching it off, including from a bulk action, completes the decision.
 pub fn choose(app: &mut App, allow: bool) -> bool {
     let changed = app.is_enabled != allow || app.explicit_block == allow || app.timer != 0;
+    if !app.is_enabled && (allow || !app.explicit_block) {
+        // Bind the first decision and any new grant to the current file.
+        // Repeating an existing choice must not refresh its baseline.
+        app.hash = None;
+        app.update_identity = None;
+    }
     app.is_enabled = allow;
     app.explicit_block = !allow;
     app.prompt_shown = false;
+    app.review_change = false;
     app.timer = 0;
     changed
 }
@@ -26,11 +33,14 @@ pub fn is_expired(app: &App, at: i64) -> bool {
 /// The file hash is a stricter identity setting, independent of the publisher.
 pub fn follow_update(app: &mut App, path: std::path::PathBuf, hash: Option<String>, pin: bool) {
     app.path = path;
+    app.update_identity = None;
     if is_expired(app, now()) {
         choose(app, false);
     }
     if app.is_enabled && pin && (hash.is_none() || app.hash != hash) {
         app.is_enabled = false;
+        app.prompt_shown = false;
+        app.review_change = true;
         app.timer = 0;
     }
     app.hash = hash;
@@ -70,6 +80,8 @@ mod tests {
             timestamp: 123,
             timer: 0,
             hash: None,
+            update_identity: None,
+            review_change: false,
             comment: None,
         }
     }
@@ -79,8 +91,9 @@ mod tests {
         for allow in [true, false] {
             let mut app = pending();
             app.prompt_shown = true;
+            app.review_change = true;
             assert!(choose(&mut app, allow));
-            assert!(!app.prompt_shown);
+            assert!(!app.prompt_shown && !app.review_change);
             assert_eq!((app.is_enabled, app.explicit_block), (allow, !allow));
         }
     }
@@ -101,6 +114,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_fresh_grant_discards_the_previous_baseline() {
+        let mut app = pending();
+        choose(&mut app, true);
+        app.hash = Some("a".repeat(64));
+        app.update_identity = Some(profile::UpdateIdentity { key: "b".repeat(64), version: 7 });
+        let allowed = app.clone();
+        assert!(!choose(&mut app, true));
+        assert_eq!(app, allowed);
+        assert!(choose(&mut app, false));
+        assert!(choose(&mut app, true));
+        assert!(app.hash.is_none() && app.update_identity.is_none());
+    }
+
+    #[test]
     fn updates_keep_denials_and_never_bypass_a_file_pin() {
         let mut app = pending();
         choose(&mut app, false);
@@ -108,13 +135,14 @@ mod tests {
         assert!(app.explicit_block && !app.is_enabled);
         choose(&mut app, true);
         app.hash = Some("one".into());
+        app.update_identity = Some(profile::UpdateIdentity { key: "b".repeat(64), version: 7 });
         follow_update(&mut app, "v2.exe".into(), Some("one".into()), true);
-        assert!(app.is_enabled);
+        assert!(app.is_enabled && app.update_identity.is_none() && !app.review_change);
         follow_update(&mut app, "v3.exe".into(), Some("two".into()), true);
-        assert!(!app.is_enabled && !app.explicit_block);
+        assert!(!app.is_enabled && !app.explicit_block && app.review_change);
         choose(&mut app, true);
         follow_update(&mut app, "v4.exe".into(), None, false);
-        assert!(app.is_enabled);
+        assert!(app.is_enabled && !app.review_change);
     }
 
     #[test]

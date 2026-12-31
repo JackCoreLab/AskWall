@@ -29,7 +29,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Controls::HIMAGELIST;
 use windows::Win32::UI::Shell::{
-    SHFILEINFOW, SHGFI_LARGEICON, SHGFI_PIDL, SHGFI_SMALLICON, SHGFI_SYSICONINDEX,
+    ExtractIconExW, SHFILEINFOW, SHGFI_LARGEICON, SHGFI_PIDL, SHGFI_SMALLICON, SHGFI_SYSICONINDEX,
     SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetImageList, SHIL_EXTRALARGE, SHParseDisplayName,
 };
 use windows::core::PCWSTR;
@@ -295,13 +295,35 @@ impl IconCache {
     }
 }
 
+/// Query the number of icon groups without creating any HICONs or running
+/// the executable. Call only on files accepted by local_executable.
+fn embedded_icons(path: &Path) -> u32 {
+    let file = wide(&path.to_string_lossy());
+    unsafe { ExtractIconExW(PCWSTR(file.as_ptr()), -1, None, None, 0) }
+}
+
+fn file_icon(path: &Path, registrations: &mut Option<super::app_metadata::Inventory>) -> Option<i32> {
+    let _file = super::app_metadata::local_executable(path)?;
+    let original = lookup(path).1;
+    if (original > 0 && original != program_icon()) || embedded_icons(path) != 0 {
+        return Some(original);
+    }
+    let inventory = registrations.get_or_insert_with(super::app_metadata::Inventory::load);
+    let Some(icon) = inventory.install_icon(path) else { return Some(original) };
+    let Some(_resource) = super::app_metadata::local_executable(icon) else { return Some(original) };
+    if matches!(embedded_icons(icon), 0 | u32::MAX) { return Some(original); }
+    let index = lookup(icon).1;
+    Some(if index > 0 { index } else { original })
+}
+
 pub(super) fn file_icons(paths: Vec<PathBuf>) -> HashMap<PathBuf, i32> {
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
     let mut results = HashMap::with_capacity(paths.len());
+    let mut registrations = None;
     for path in paths {
         let resolved = crate::profile::App::resolve(&path);
-        let index = if com && super::app_metadata::local_executable(&resolved).is_some() {
-            lookup(&resolved).1
+        let index = if com {
+            file_icon(&resolved, &mut registrations).unwrap_or(-1)
         } else {
             -1
         };
@@ -316,6 +338,31 @@ pub(super) fn file_icons(paths: Vec<PathBuf>) -> HashMap<PathBuf, i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nonlocal_icon_paths_do_not_trigger_installation_lookup() {
+        let mut registrations = None;
+        for path in [r"\\host\share\helper.exe", r"C:\Tools\..\helper.exe", r"helper.exe"] {
+            assert_eq!(file_icon(Path::new(path), &mut registrations), None);
+        }
+        assert!(registrations.is_none());
+    }
+
+    #[test]
+    #[ignore = "Supply an installed iconless helper and its registered launcher in ASKWALL_ICON_PAIR"]
+    fn supplied_install_icon() {
+        let sample = std::env::var_os("ASKWALL_ICON_PAIR").unwrap();
+        let files: Vec<_> = std::env::split_paths(&sample).collect();
+        let [helper, launcher] = files.as_slice() else { panic!("Expected two executable paths") };
+        let icons = file_icons(files.clone());
+        for path in &files {
+            assert!(super::super::app_metadata::local_executable(path).is_some());
+        }
+        assert_eq!(embedded_icons(helper), 0);
+        assert!(!matches!(embedded_icons(launcher), 0 | u32::MAX));
+        assert!(icons[launcher] > 0 && icons[launcher] != program_icon());
+        assert_eq!(icons[helper], icons[launcher]);
+    }
 
     #[test]
     #[ignore = "Requires a Windows user with registered Store applications"]

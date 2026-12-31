@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE};
 use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileIdInfo, GetDriveTypeW, GetFileInformationByHandleEx,
 };
@@ -22,7 +23,7 @@ use windows::Win32::Storage::Packaging::Appx::{
 use windows::Win32::UI::Shell::FOLDERID_ProgramFiles;
 use windows::core::{PCWSTR, PWSTR};
 
-fn folded_eq(a: &Path, b: &Path) -> bool {
+pub(crate) fn folded_eq(a: &Path, b: &Path) -> bool {
     if a.as_os_str().is_ascii() && b.as_os_str().is_ascii() {
         return a.as_os_str().eq_ignore_ascii_case(b.as_os_str());
     }
@@ -33,14 +34,16 @@ fn folded_eq(a: &Path, b: &Path) -> bool {
 
 // Reject UNC/device names, streams, alternate separators, relative components
 // and Win32 aliases before touching the filesystem. Do not normalize them.
-fn drive_path(path: &Path) -> Option<&str> {
+pub(crate) fn drive_path(path: &Path) -> Option<&str> {
     let s = path.to_str()?;
     let drive = s.get(..3)?;
     if !drive.as_bytes()[0].is_ascii_alphabetic() || !drive.ends_with(":\\") {
         return None;
     }
     for part in s[3..].split('\\') {
-        if part.is_empty() || part.ends_with([' ', '.']) || part.contains(['/', ':', '\0']) {
+        if part.is_empty() || part.ends_with([' ', '.'])
+            || part.contains(['/', ':', '"', '<', '>', '|', '*', '?', '\0'])
+        {
             return None;
         }
     }
@@ -70,7 +73,8 @@ fn local_file(path: &Path) -> Option<State> {
             Err(e) if e.kind() == ErrorKind::NotFound => return Some(State::Missing),
             Err(_) => return None,
         };
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        if meta.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_OFFLINE.0
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN.0 | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0) != 0 {
             return None;
         }
         if meta.is_file() {
@@ -83,7 +87,19 @@ fn local_file(path: &Path) -> Option<State> {
     None
 }
 
-fn file_id(file: &File) -> Option<FILE_ID_INFO> {
+/// Only offer cleanup for a missing executable on a mounted, readable fixed drive.
+/// An unavailable drive, denied parent, junction or cloud placeholder is inconclusive.
+pub(crate) fn definitely_missing(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        && local_file(path) == Some(State::Missing)
+        && drive_path(path).is_some_and(|root| Path::new(root).is_dir())
+}
+
+pub(crate) fn replaced_file(old: &Path, new: &Path) -> bool {
+    local_file(new) == Some(State::File) && local_file(old) == Some(State::Missing)
+}
+
+pub(crate) fn file_id(file: &File) -> Option<FILE_ID_INFO> {
     let mut info = FILE_ID_INFO::default();
     unsafe {
         GetFileInformationByHandleEx(
@@ -342,8 +358,7 @@ pub fn previous_version(apps: &[App], new_path: &Path) -> Option<usize> {
     let old_path = &apps[index].path;
     let old = package(&root, old_path)?;
     verified_install(&root, &old, &new)?;
-    (local_file(new_path)? == State::File && local_file(old_path)? == State::Missing)
-        .then_some(index)
+    replaced_file(old_path, new_path).then_some(index)
 }
 
 #[cfg(test)]
@@ -369,6 +384,8 @@ mod tests {
             timestamp: 0,
             timer: 0,
             hash: None,
+            update_identity: None,
+            review_change: false,
             comment: None,
         }
     }
@@ -460,6 +477,28 @@ mod tests {
         }
         // Invented package name under a real-looking root, without an OS registration.
         assert_eq!(previous_version(&[app(OLD)], &app(NEW).path), None);
+    }
+
+    #[test]
+    fn cleanup_needs_a_missing_executable_on_an_available_fixed_disk() {
+        for invalid in [
+            r"\\host\share\client.exe", r"\\?\C:\missing.exe", r"C:\temp\*.exe",
+            r"C:\temp\..\client.exe", r"relative.exe", r"C:\tmp\service.dll",
+        ] {
+            assert!(!definitely_missing(Path::new(invalid)), "{invalid}");
+        }
+        let this = std::env::current_exe().unwrap();
+        let path = this.to_str().unwrap();
+        let path = Path::new(path.strip_prefix(r"\\?\").unwrap_or(path));
+        assert!(!definitely_missing(path));
+        assert!(!replaced_file(path, path));
+        if local_file(path) == Some(State::File) {
+            let absent = path.with_extension("askwall-missing-sample.exe");
+            assert!(definitely_missing(&absent));
+            assert!(replaced_file(&absent, path));
+            assert!(!replaced_file(path, &absent));
+            assert!(!definitely_missing(&path.join("client.exe")));
+        }
     }
 
     #[test]

@@ -105,6 +105,7 @@ fn sample_state(locale: &str, mode: ThemeMode) -> WndState {
                         }
                     },
                     interfaces: if local { Vec::new() } else { vec!["Wi-Fi".into()] },
+                    has_local_proxy: false,
                 },
             );
         }
@@ -129,12 +130,14 @@ fn sample_state(locale: &str, mode: ThemeMode) -> WndState {
         let local_port = 51_200 + i as u16;
         let remote_port = if i % 4 == 1 { 8443 } else { 443 };
         if i < 8 {
+            use crate::gui::connections::FlowDirection;
             let mut connection = Connection {
                 process: process.clone(),
                 pid: 2400 + i as u32,
                 local: Endpoint { ip: address, port: local_port },
                 remote: Endpoint { ip: remote, port: remote_port },
                 protocol: Protocol::Tcp,
+                direction: FlowDirection::Outbound,
                 state: "ESTABLISHED",
                 download_speed: 1_824_000 / (i as u64 + 1),
                 upload_speed: 64_000 / (i as u64 + 1),
@@ -144,12 +147,21 @@ fn sample_state(locale: &str, mode: ThemeMode) -> WndState {
             // Show both unmetered and metered established peers alongside
             // listeners, closing sockets and local-only traffic.
             match i {
-                1 | 3 => {
+                1 => {
                     connection.remote = Endpoint { ip: [0, 0, 0, 0].into(), port: 0 };
-                    connection.state = if i == 1 { "LISTEN" } else { "" };
-                    if i == 3 { connection.protocol = Protocol::Udp; }
+                    connection.state = "LISTEN";
+                    connection.direction = FlowDirection::Unknown;
                 }
-                4 => connection.state = "TIME_WAIT",
+                2 => connection.direction = FlowDirection::Inbound,
+                3 => {
+                    connection.protocol = Protocol::Udp;
+                    connection.state = "RECENT";
+                    connection.direction = FlowDirection::Both;
+                }
+                4 => {
+                    connection.state = "TIME_WAIT";
+                    connection.direction = FlowDirection::Unknown;
+                }
                 5 => {
                     connection.local.ip = [127, 0, 0, 1].into();
                     connection.remote.ip = connection.local.ip;
@@ -160,7 +172,7 @@ fn sample_state(locale: &str, mode: ThemeMode) -> WndState {
                 }
                 _ => {}
             }
-            if matches!(i, 1..=4) {
+            if matches!(i, 1 | 2 | 4) {
                 connection.has_stats = false;
                 connection.download_speed = 0;
                 connection.upload_speed = 0;
@@ -507,7 +519,7 @@ fn switch_fill(image: &image::RgbImage, rect: RECT) -> [u8; 3] {
     fill
 }
 
-// Relay only the two display notifications the STATIC test parent cannot
+// Relay only the display notifications the STATIC test parent cannot
 // implement. Never run the production creation, timer or command handlers.
 unsafe extern "system" fn preview_list_proc(
     hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
@@ -515,7 +527,7 @@ unsafe extern "system" fn preview_list_proc(
     if msg == WM_NOTIFY && lparam.0 != 0 {
         let header = unsafe { &*(lparam.0 as *const NMHDR) };
         if header.code == NM_CUSTOMDRAW
-            && matches!(header.idFrom as i32, IDC_NETWORK | IDC_LOG)
+            && matches!(header.idFrom as i32, IDC_APPS_PROFILE | IDC_NETWORK | IDC_LOG)
         {
             return unsafe { wnd_proc(hwnd, msg, wparam, lparam) };
         }
@@ -527,6 +539,7 @@ const NORMAL_WINDOW: (i32, i32) = (1320, 710);
 
 enum PagePreview {
     Normal,
+    Families,
     Compact,
     Empty,
     Wide,
@@ -651,6 +664,28 @@ fn check_row_icons(root: HWND, id: i32, image: &image::RgbImage) {
     assert!(inspected > 0, "No visible icon slots in list {id}");
 }
 
+/// The mixed parent must contain a dash inside the native checkbox.
+fn check_partial_checkbox(root: HWND, image: &image::RgbImage) {
+    use crate::gui::listview_groups::GROUP_APP_MIXED;
+    use windows::Win32::Graphics::Gdi::{COLOR_HIGHLIGHT, GetSysColor};
+    use windows::Win32::UI::Controls::{LVIR_ICON, LVM_GETITEMRECT};
+    let (list, bounds) = child_bounds(root, IDC_APPS_PROFILE);
+    let count = unsafe { SendMessageW(list, LVM_GETITEMCOUNT, WPARAM(0), LPARAM(0)) }.0 as i32;
+    let row = (0..count).find(|&i| listview_item_group(list, i) == Some(GROUP_APP_MIXED)).unwrap();
+    let mut icon = RECT { left: LVIR_ICON as i32, ..Default::default() };
+    let ok = unsafe {
+        SendMessageW(list, LVM_GETITEMRECT, WPARAM(row as usize), LPARAM(&mut icon as *mut _ as isize))
+    };
+    assert_ne!(ok.0, 0);
+    let [r, g, b, _] = unsafe { GetSysColor(COLOR_HIGHLIGHT) }.to_le_bytes();
+    let right = bounds.left + icon.left - scale_dpi(4, unsafe { GetDpiForWindow(list) });
+    let center = bounds.top + (icon.top + icon.bottom) / 2;
+    let pixels = (center - 2..=center + 2).flat_map(|y| (right - 13..right - 2).map(move |x| (x, y)))
+        .filter(|&(x, y)| image.get_pixel(x as u32, y as u32).0 == [r, g, b])
+        .count();
+    assert!(pixels >= 8, "Mixed checkbox not painted: {pixels} pixels at {icon:?}");
+}
+
 /// Check actual native pixels, independently of the custom-draw return value.
 /// Each third of the visible row must have the fill, including empty cells.
 fn check_connection_rows(root: HWND, image: &image::RgbImage, mode: ThemeMode) {
@@ -720,6 +755,12 @@ fn check_page_hover(root: &TestWindow, controls: &[HWND], tab: HWND, list: HWND,
 fn preview_page(slot: usize, locale: &str, mode: ThemeMode, page: PagePreview) -> image::RgbImage {
     let empty = matches!(page, PagePreview::Empty);
     let state = sample_state(locale, mode);
+    let grouped = matches!(page, PagePreview::Families);
+    if grouped {
+        sample_families(&state, locale == "zh-CN");
+        state.expanded_families.borrow_mut().insert(r"C:\AskWall-Preview\Desktop".into());
+        state.app.settings.borrow_mut().highlight_invalid = false;
+    }
     let compact = matches!(page, PagePreview::Compact);
     if compact { state.app.settings.borrow_mut().autosize_columns = false; }
     let (width, height) = if compact { (1010, 796) } else { NORMAL_WINDOW };
@@ -744,7 +785,7 @@ fn preview_page(slot: usize, locale: &str, mode: ThemeMode, page: PagePreview) -
     let font = font::load_message_font();
     state.font.set(font);
     font::apply_recursive(hwnd, font);
-    if matches!(slot, 6 | 7) {
+    if grouped || matches!(slot, 6 | 7) {
         assert!(unsafe {
             windows::Win32::UI::Shell::SetWindowSubclass(hwnd, Some(preview_list_proc), 1, 0)
         }.as_bool());
@@ -803,7 +844,7 @@ fn preview_page(slot: usize, locale: &str, mode: ThemeMode, page: PagePreview) -
         update_item_count(&state, 7);
         assert_eq!(unsafe { SendMessageW(list, LVM_GETITEMCOUNT, WPARAM(0), LPARAM(0)) }.0, 0);
     }
-    if slot == 0 {
+    if slot == 0 && !grouped {
         let layout = ColumnLayout::capture(list, listview_column_count(list) as usize, 96).unwrap();
         assert_eq!(layout.order, crate::gui::column_layout::APPS_ORDER);
         assert!(listview_item_text(list, 0, 6).is_some_and(|value| !value.is_empty()));
@@ -829,6 +870,7 @@ fn preview_page(slot: usize, locale: &str, mode: ThemeMode, page: PagePreview) -
     }
     let initial = switch_bounds(hwnd, toolbar.toolbar, false);
     let original = render(&window, &controls);
+    if grouped { check_partial_checkbox(hwnd, &original); }
     if matches!(slot, 1 | 2 | 6) {
         check_row_icons(hwnd, TAB_LISTVIEW_IDS[slot], &original);
     }
@@ -958,11 +1000,12 @@ fn check_caption(control: HWND, bounds: &RECT, id: i32, text: &[u16], icon_width
 }
 
 fn check_dialog_frame(dialog: HWND, prompt: bool) {
-    use windows::Win32::UI::WindowsAndMessaging::MapDialogRect;
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, MapDialogRect};
     let locale = rust_i18n::locale().to_string();
     let mut client = RECT::default();
     let mut expected = RECT { left: 12, top: 12, right: 50, bottom: 15 };
-    let (right, bottom) = if prompt { (280, 141) } else { (458, 270) };
+    let grouped = prompt && unsafe { GetDlgItem(dialog, 1220) }.0 != 0;
+    let (right, bottom) = if grouped { (360, 232) } else if prompt { (280, 141) } else { (458, 270) };
     let mut size = RECT { right, bottom, ..Default::default() };
     let mut gap = RECT { right: 5, ..Default::default() };
     unsafe {
@@ -1041,6 +1084,21 @@ fn check_dialog_frame(dialog: HWND, prompt: bool) {
         previous_bottom = rect.bottom;
     }
     assert!(actions[0].top >= previous_bottom + 4, "{locale} text overlaps actions");
+    if grouped {
+        let (_, hint) = child_bounds(dialog, 1204);
+        let (_, header) = child_bounds(dialog, 1201);
+        let mut bottom = header.bottom;
+        for index in 0..5 {
+            let (_, check) = child_bounds(dialog, 1220 + index);
+            let (name, path) = child_bounds(dialog, 1230 + index);
+            let (address, remote) = child_bounds(dialog, 1240 + index);
+            assert!(check.top > bottom && check.right < path.left && path.right < remote.left);
+            assert!(path.top == check.top && path.top == remote.top && remote.bottom < hint.top);
+            check_single_line(name, &path, 1230 + index);
+            check_single_line(address, &remote, 1240 + index);
+            bottom = remote.bottom;
+        }
+    }
 }
 
 fn check_picker(page: HWND, index: usize, mode: ThemeMode) {
@@ -1180,11 +1238,11 @@ fn settings_preview(index: usize, mode: ThemeMode) -> image::RgbImage {
     image
 }
 
-fn prompt_preview(mode: ThemeMode) -> image::RgbImage {
+fn prompt_preview(mode: ThemeMode, grouped: bool) -> image::RgbImage {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
     let owner = TestWindow::new();
     let before = unsafe { GetFocus() };
-    let (hwnd, label) = connect_dialog::hidden_prompt_preview(owner.0);
+    let (hwnd, label) = connect_dialog::hidden_prompt_preview(owner.0, grouped);
     let dialog = TestWindow(hwnd);
     apply_preview_theme(hwnd, mode);
     assert_eq!(unsafe { GetFocus() }, before, "Prompt stole keyboard focus");
@@ -1211,9 +1269,11 @@ fn prompt_preview(mode: ThemeMode) -> image::RgbImage {
     // a command to the main window or starting a message loop.
     let mut msg = MSG::default();
     let closed = connect_dialog::WM_USER_CONNECT_PROMPT_CLOSED;
-    assert!(unsafe { PeekMessageW(&mut msg, owner.0, closed, closed, PM_REMOVE) }.as_bool());
-    let event = crate::gui::msg_slab::take::<connect_dialog::PromptEvent>(msg.wParam.0).unwrap();
-    assert_eq!(event.id, 1);
+    for id in 1..=if grouped { 5 } else { 1 } {
+        assert!(unsafe { PeekMessageW(&mut msg, owner.0, closed, closed, PM_REMOVE) }.as_bool());
+        let event = crate::gui::msg_slab::take::<connect_dialog::PromptEvent>(msg.wParam.0).unwrap();
+        assert_eq!(event.id, id);
+    }
     check_text_rendered(&original, &cleared);
     original
 }
@@ -1344,6 +1404,13 @@ fn render_apps_only_preview() {
 
 #[test]
 #[ignore = "Requires an explicit ASKWALL_PREVIEW_DIR and an isolated GUI test process"]
+fn render_families_preview() {
+    check_main_preview_environment();
+    write_previews(&["families"], |_, locale, mode| preview_page(0, locale, mode, PagePreview::Families));
+}
+
+#[test]
+#[ignore = "Requires an explicit ASKWALL_PREVIEW_DIR and an isolated GUI test process"]
 fn render_wide_preview() {
     check_main_preview_environment();
     write_previews(&["wide"], |_, locale, mode| preview_page(0, locale, mode, PagePreview::Wide));
@@ -1448,6 +1515,12 @@ fn render_settings_and_prompt_preview() {
         "settings-notifications", "settings-logging", "prompt",
     ];
     write_previews(&pages, |index, _, mode| {
-        if index == 6 { prompt_preview(mode) } else { settings_preview(index, mode) }
+        if index == 6 { prompt_preview(mode, false) } else { settings_preview(index, mode) }
     });
+}
+
+#[test]
+#[ignore = "Requires an explicit ASKWALL_PREVIEW_DIR and an isolated GUI test process"]
+fn render_group_prompt_preview() {
+    write_previews(&["group-prompt"], |_, _, mode| prompt_preview(mode, true));
 }

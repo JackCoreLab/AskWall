@@ -73,6 +73,7 @@ pub const IDM_PURGE_TIMERS: u16 = 257;
 pub const IDM_LOGCLEAR: u16 = 258;
 pub const IDM_FIND: u16 = 259;
 pub const IDM_REFRESH: u16 = 260;
+pub const IDM_PURGE_MISSING: u16 = 261;
 
 // View
 pub const IDM_SHOWFILENAMESONLY_CHK: u16 = 262;

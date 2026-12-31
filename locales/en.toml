@@ -20,6 +20,7 @@ exit = "E&xit"
 
 # --- Edit menu items ---
 [edit]
+purge_missing = "Remove entries for &missing files…"
 purge_unused = "Remove &unused apps"
 purge_timers = "Clear &timers"
 clear_log = "&Clear log"
@@ -71,6 +72,16 @@ packets_log = "Firewall events"
 
 # --- Column headers ---
 [column]
+local_address = "Local address"
+local_host = "Local host"
+local_port = "Local port"
+remote_address = "Remote address"
+remote_host = "Remote host"
+remote_port = "Remote port"
+recent = "Recent activity"
+received = "Received"
+sent = "Sent"
+both = "Both"
 publisher = "Publisher"
 app_version = "Version"
 app_kind = "Type"
@@ -98,6 +109,13 @@ interface = "Interface"
 
 # --- Group headers ---
 [group]
+install_folder = "Install folder"
+subfolder = "Subfolder %{path}"
+missing = "Missing files"
+mixed = "Partially allowed"
+components = "%{allowed}/%{count} allowed"
+changed = "App changed"
+undecided = "Undecided"
 blocked = "Pending · Default rules apply"
 pending = "Pending"
 muted = "Undecided · Notifications muted"
@@ -145,6 +163,8 @@ settings = "Settings"
 
 # --- Status bar messages ---
 [status]
+no_missing = "No entries for missing files can be removed."
+missing_changed = "An entry or file has changed. Check again."
 selection_allowed = "Network access allowed for %{count} selected items"
 selection_blocked = "Network access blocked for %{count} selected items"
 host_connections = "Connections for %{name} · Clear search to see all"
@@ -207,8 +227,8 @@ cleared_timers = "Ended %{count} temporary grants"
 events_unavailable = "Packet log and connection notifications are unavailable — run AskWall as administrator."
 skip_uac_enabled = "Skip UAC: enabled. Future launches won't show UAC for admin users."
 skip_uac_disabled = "Skip UAC: disabled. Future launches will show UAC for admin actions."
-hash_drift_one = "Hash changed: %{name}"
-hash_drift_many = "Hash changed on %{count} apps (see log)"
+hash_drift_one = "%{name} changed. Review its network access."
+hash_drift_many = "%{count} apps changed. Review their network access."
 filters_removed = "%{filters} filter(s) removed, %{sublayers} sublayer(s) cleared."
 filters_installed = "%{added} filter(s) installed, %{skipped} skipped."
 tray_blocked = "AskWall - blocked: %{name}"
@@ -232,6 +252,7 @@ properties_signed = "AskWall - Properties (signed by %{signer})"
 
 # --- Dialog body messages ---
 [message]
+remove_missing = "Remove the following %{count} entries and their saved decisions? You can remove up to 10 entries at a time. No files will be deleted."
 update_available_body = "AskWall %{latest} is available (you're running %{current}).\n\nOpen the releases page in your browser?"
 update_uptodate_body = "Current version: %{current}\nLatest version: %{latest}\n\nAlready up to date."
 update_error_body = "Could not reach GitHub to check for updates.\n\nPossible causes: no internet, the firewall blocking AskWall from outbound HTTPS, or GitHub's API rate limit (60 anonymous requests per hour). Try again later."
@@ -260,6 +281,8 @@ blocked_notification = "Blocked: %{app}"
 
 # --- Context menu ---
 [context]
+expand = "Expand components"
+collapse = "Collapse components"
 host_connections = "View connections for this host process"
 host_services = "View related services"
 host_allow = "Allow network access for the entire host process"
@@ -428,14 +451,14 @@ undelete = "Disable removal"
 group_connections = "Connections"
 block_outbound = "Block outbound connections by default"
 block_inbound = "Block inbound connections by default"
-allow_loopback = "Allow connections within this PC (loopback)"
+allow_loopback = "Allow local communication except identified proxies"
 allow_6to4 = "Allow IPv6 tunneling (6to4) and neighbor discovery"
 group_security = "Security"
 stealth_mode = "Prevent port scanning (stealth mode)"
 boottime_filters = "Enable boot-time filters"
 group_advanced = "Advanced"
 check_signatures = "Check apps for digital signatures"
-use_hashes = "Use file hashes for app identification"
+use_hashes = "Detect changes and keep access for trusted updates by the same signer"
 resolve_addresses = "Resolve network addresses"
 
 # --- Settings page: Blocklist ---
@@ -490,6 +513,11 @@ profile_import = "Import failed. Check the format, rule names and write access. 
 save_failed = "Could not save. %{reason}"
 
 [rc_prompt]
+local_proxy = "Local proxy"
+group_header = "Allow the selected components to connect?"
+component = "Component"
+group_hint = "Your choice is saved only for checked components. The others stay pending."
+changed = "This app changed. Allow network access again?"
 path = "Path"
 publisher = "Publisher"
 remote = "Remote"

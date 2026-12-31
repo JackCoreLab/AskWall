@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use super::connections::{Connection, Protocol};
+use super::connections::{Connection, Endpoint, FlowDirection, Protocol};
 use std::os::windows::ffi::OsStrExt;
 use std::sync::{Arc, Mutex};
 
@@ -58,11 +58,12 @@ const UDP_IDS: [u16; 4] = [42, 43, 58, 59];
 /// so the port fields sit at a larger offset.
 const V6_IDS: [u16; 4] = [26, 27, 58, 59];
 
-/// A UDP table row is one local binding. A TCP row additionally needs its
-/// peer; a listener has no peer and must never inherit an accepted flow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// UDP table rows have no peer. Real datagrams and TCP flows do, so a
+/// single UDP binding can have several independent observations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct EndpointKey {
     pid: u32,
+    protocol: Protocol,
     local: SocketAddr,
     peer: Option<SocketAddr>,
 }
@@ -76,6 +77,7 @@ impl EndpointKey {
         };
         Some(Self {
             pid: row.pid,
+            protocol: row.protocol,
             local: SocketAddr::new(row.local.ip, row.local.port),
             peer,
         })
@@ -127,6 +129,10 @@ impl Traffic {
 /// A period may run much longer than two seconds while other tabs are open.
 /// Bound transient socket churn independently of the process counters.
 const MAX_ENDPOINTS: usize = 65_536;
+// Keep at most the most active peers of one short sampling interval.
+// The limit affects detail rows only, never process byte counters.
+const MAX_RECENT: usize = 256;
+const RECENT_INTERVAL_MS: u64 = 5_000;
 
 #[derive(Default)]
 struct Interval {
@@ -166,8 +172,7 @@ impl Interval {
             return;
         }
         let addresses = kind.addresses(data);
-        // Classify before the UDP binding key drops its peer. A single
-        // socket can talk to a local proxy and a LAN device in one tick.
+        // A single socket can talk to a local proxy and a LAN device in one tick.
         let scope = addresses.map_or(Scope::Incomplete, |(local, remote)| {
             self.scope(local.ip(), remote.ip())
         });
@@ -185,11 +190,12 @@ impl Interval {
         // Per-connection details still include local traffic.
         let Some((local, remote)) = addresses else { return };
         if local.port() == 0 || local.ip().is_unspecified()
-            || (!kind.is_udp && (remote.port() == 0 || remote.ip().is_unspecified()))
+            || remote.port() == 0 || remote.ip().is_unspecified()
         {
             return;
         }
-        let key = EndpointKey { pid, local, peer: (!kind.is_udp).then_some(remote) };
+        let protocol = if kind.is_udp { Protocol::Udp } else { Protocol::Tcp };
+        let key = EndpointKey { pid, protocol, local, peer: Some(remote) };
         if self.endpoints.len() < MAX_ENDPOINTS {
             self.endpoints.entry(key).or_default().merge(delta);
         } else if let Some(bytes) = self.endpoints.get_mut(&key) {
@@ -210,6 +216,7 @@ pub(super) struct AppSample {
 struct Samples {
     last_tick: Option<u64>,
     totals: HashMap<EndpointKey, (u64, Traffic)>,
+    recent: Vec<(EndpointKey, Traffic)>,
     cached: Option<AppSample>,
 }
 
@@ -224,6 +231,7 @@ impl Samples {
             sample.bytes.retain(|pid, _| !pids.contains(pid));
         }
         self.totals.retain(|key, _| !pids.contains(&key.pid));
+        self.recent.retain(|(key, _)| !pids.contains(&key.pid));
         if let Ok(mut interval) = counters.interval.lock() {
             interval.pids.retain(|pid, _| !pids.contains(pid));
             interval.endpoints.retain(|key, _| !pids.contains(&key.pid));
@@ -236,7 +244,7 @@ impl Samples {
         &mut self,
         counters: &Counters,
         now: u64,
-        rows: &mut [Connection],
+        rows: &mut Vec<Connection>,
         local_ips: HashSet<IpAddr>,
     ) -> Option<AppSample> {
         // Rapid tab changes shouldn't split one ETW buffer into a spike
@@ -251,18 +259,14 @@ impl Samples {
         let period = std::mem::replace(&mut *current, Interval { local_ips, ..Default::default() });
         drop(current);
         let elapsed = now.wrapping_sub(self.last_tick.replace(now)?);
-        if elapsed > 35_000 {
+        if elapsed > 35_000 || changed || period.local_ips.is_empty() {
+            // Drop stale peer details and totals on VPN/adapter changes too.
             self.totals.clear();
+            self.recent.clear();
             self.cached = None;
             return None;
         }
         self.attach(rows, period.endpoints, elapsed);
-        // A VPN or adapter change invalidates even a very recent cached
-        // sample. An empty address table cannot establish device ownership.
-        if changed || period.local_ips.is_empty() {
-            self.cached = None;
-            return None;
-        }
         let sample = AppSample { bytes: period.pids, elapsed_ms: elapsed };
         self.cached = Some(sample.clone());
         Some(sample)
@@ -270,8 +274,8 @@ impl Samples {
 
     fn attach(
         &mut self,
-        rows: &mut [Connection],
-        endpoints: HashMap<EndpointKey, Traffic>,
+        rows: &mut Vec<Connection>,
+        mut endpoints: HashMap<EndpointKey, Traffic>,
         elapsed: u64,
     ) {
         // None means multiple indistinguishable table rows. Count rows
@@ -282,33 +286,20 @@ impl Samples {
                 candidates.entry(key).and_modify(|slot| *slot = None).or_insert(Some(idx));
             }
         }
-        let mut bytes = HashMap::<usize, Traffic>::new();
-        let mut ambiguous = HashSet::new();
-        for (key, delta) in endpoints {
-            let exact = candidates.get(&key);
-            let wildcard = if key.peer.is_none() {
-                candidates.get(&key.wildcard())
-            } else {
-                None
-            };
-            // A specific bind and a wildcard can coexist for the same
-            // process/port. Neither is uniquely identifiable in that case.
-            if let (Some(a), Some(b)) = (exact, wildcard) {
-                ambiguous.extend(a.iter().chain(b).copied());
-            } else if let (Some(&Some(idx)), None) | (None, Some(&Some(idx))) = (exact, wildcard) {
-                bytes.entry(idx).or_default().merge(delta);
-            }
-        }
-
         let mut totals = HashMap::new();
-        for (key, idx) in candidates {
+        for (&key, &idx) in &candidates {
+            if key.protocol != Protocol::Tcp {
+                continue;
+            }
+            // Consume matched events even for duplicate or ESTATS-covered
+            // rows, so the same flow cannot reappear as recent activity.
+            let delta = endpoints.remove(&key);
             let Some(idx) = idx else { continue };
             let row = &mut rows[idx];
-            if row.has_stats || ambiguous.contains(&idx) {
+            if row.has_stats {
                 continue;
             }
             let old = self.totals.get(&key).copied();
-            let delta = bytes.get(&idx).copied();
             if old.is_none() && delta.is_none() {
                 continue;
             }
@@ -325,6 +316,85 @@ impl Samples {
         }
         // A closed socket must not contribute to a later port reuse.
         self.totals = totals;
+
+        // Leftovers are observed UDP peers and TCP traffic missed by the
+        // table snapshot. A click during a rapid refresh reuses this sample.
+        if elapsed != 0 {
+            self.recent.clear();
+            if elapsed <= RECENT_INTERVAL_MS {
+                let mut recent: Vec<_> = endpoints.into_iter().collect();
+                if recent.len() > MAX_RECENT {
+                    recent.select_nth_unstable_by_key(MAX_RECENT, |&(key, bytes)| {
+                        (std::cmp::Reverse(bytes.download.saturating_add(bytes.upload)), key)
+                    });
+                    recent.truncate(MAX_RECENT);
+                }
+                recent.sort_unstable_by_key(|&(key, _)| key);
+                self.recent.extend(recent);
+            }
+        }
+        if self.recent.is_empty() {
+            return;
+        }
+        let elapsed = if elapsed == 0 {
+            let Some(sample) = &self.cached else { return };
+            sample.elapsed_ms
+        } else {
+            elapsed
+        };
+        let owners: HashMap<_, _> = rows.iter().enumerate().map(|(i, c)| (c.pid, i)).collect();
+        let mut expanded = HashSet::new();
+        for &(key, bytes) in &self.recent {
+            let Some(peer) = key.peer else { continue };
+            let direction = if key.protocol == Protocol::Udp {
+                let binding = EndpointKey { peer: None, ..key };
+                match (candidates.get(&binding), candidates.get(&binding.wildcard())) {
+                    (Some(&Some(i)), None) | (None, Some(&Some(i))) => {
+                        // Replace the bound row with its observed peers.
+                        // Never add the aggregate on top of their bytes.
+                        expanded.insert(i);
+                    }
+                    (None, None) => {} // The binding has already disappeared.
+                    _ => continue, // Ambiguous binding, leave the raw rows intact.
+                }
+                match (bytes.upload > 0, bytes.download > 0) {
+                    (true, true) => FlowDirection::Both,
+                    (true, false) => FlowDirection::Sent,
+                    _ => FlowDirection::Received,
+                }
+            } else {
+                if candidates.contains_key(&key) {
+                    continue;
+                }
+                // TCP data events do not establish who initiated the connection.
+                FlowDirection::Unknown
+            };
+            let process = owners.get(&key.pid)
+                .map(|&i| rows[i].process.clone())
+                .unwrap_or_else(|| format!("PID {}", key.pid));
+            let rate = bytes.per_second(elapsed);
+            rows.push(Connection {
+                pid: key.pid,
+                process,
+                protocol: key.protocol,
+                local: Endpoint { ip: key.local.ip(), port: key.local.port() },
+                remote: Endpoint { ip: peer.ip(), port: peer.port() },
+                direction,
+                state: "RECENT",
+                has_stats: true,
+                download_speed: rate.download,
+                upload_speed: rate.upload,
+                total_bytes: bytes.download.saturating_add(bytes.upload),
+            });
+        }
+        if !expanded.is_empty() {
+            let mut index = 0;
+            rows.retain(|_| {
+                let keep = !expanded.contains(&index);
+                index += 1;
+                keep
+            });
+        }
     }
 }
 
@@ -540,7 +610,7 @@ impl NetMeter {
     /// First observation primes the baseline. One interval feeds both tabs.
     pub(super) fn sample(
         &mut self,
-        rows: &mut [Connection],
+        rows: &mut Vec<Connection>,
         reused: &HashSet<u32>,
         interfaces: &HashMap<IpAddr, String>,
     ) -> Option<AppSample> {
@@ -548,6 +618,21 @@ impl NetMeter {
         let local_ips = interfaces.keys().map(|ip| ip.to_canonical()).collect();
         let now = unsafe { GetTickCount64() };
         self.samples.take(&self.counters, now, rows, local_ips)
+    }
+
+    /// Standalone probe: attach endpoint stats to the supplied snapshot and
+    /// return (PID, download B/s, upload B/s) for the same interval.
+    pub fn sample_process_rates(
+        &mut self,
+        rows: &mut Vec<Connection>,
+    ) -> Option<Vec<(u32, u64, u64)>> {
+        let interfaces = super::connections::interface_names_by_ip();
+        let sample = self.sample(rows, &HashSet::new(), &interfaces)?;
+        let rates = sample.bytes.into_iter().map(|(pid, bytes)| {
+            let rate = bytes.per_second(sample.elapsed_ms);
+            (pid, rate.download, rate.upload)
+        });
+        Some(rates.collect())
     }
 }
 
@@ -638,10 +723,10 @@ mod tests {
     }
 
     fn row(pid: u32, protocol: Protocol, ip: [u8; 4]) -> Connection {
-        use super::super::connections::Endpoint;
         Connection {
             pid,
             protocol,
+            direction: FlowDirection::Unknown,
             process: String::new(),
             local: Endpoint { ip: ip.into(), port: 8080 },
             remote: Endpoint { ip: [192, 0, 2, 2].into(), port: 443 },
@@ -709,7 +794,7 @@ mod tests {
         let mut samples = Samples::default();
         let counters = Counters::default();
         let local = [192, 0, 2, 1];
-        let mut rows = [row(7, Protocol::Udp, local)];
+        let mut rows = vec![row(7, Protocol::Udp, local)];
         assert!(samples.take(&counters, 0, &mut rows, local_ips()).is_none());
         for (id, peer, size) in [
             (42, [10, 0, 0, 1], 800), (43, [10, 0, 0, 1], 600),
@@ -722,8 +807,14 @@ mod tests {
         assert_eq!(sample.bytes[&7], Traffic { download: 40, upload: 60, scope: Scope::Network });
         let rate = sample.bytes[&7].per_second(sample.elapsed_ms);
         assert_eq!((rate.download, rate.upload), (20, 30));
-        assert_eq!((rows[0].download_speed, rows[0].upload_speed), (320, 430));
-        assert_eq!(rows[0].total_bytes, 1_500);
+        assert_eq!(rows.len(), 2, "replace the binding without duplicating its traffic");
+        assert_eq!(rows[0].remote.ip, IpAddr::from([10, 0, 0, 1]));
+        assert_eq!((rows[0].download_speed, rows[0].upload_speed), (300, 400));
+        assert_eq!(rows[0].total_bytes, 1_400);
+        assert_eq!(rows[1].remote.ip, IpAddr::from([192, 0, 2, 2]));
+        assert_eq!((rows[1].download_speed, rows[1].upload_speed), (20, 30));
+        assert_eq!(rows[1].total_bytes, 100);
+        assert!(rows.iter().all(|r| r.direction == FlowDirection::Both && r.state == "RECENT"));
     }
 
     #[test]
@@ -732,7 +823,7 @@ mod tests {
         let counters = Counters::default();
         let (send, data) = v4(42, [192, 0, 2, 1], [192, 0, 2, 2]);
         let emit = || counters.interval.lock().unwrap().record(7, 500, send, &data);
-        let mut take = |tick, ips| samples.take(&counters, tick, &mut [], ips);
+        let mut take = |tick, ips| samples.take(&counters, tick, &mut Vec::new(), ips);
         assert!(take(0, local_ips()).is_none());
         emit();
         assert_eq!(take(1_000, local_ips()).unwrap().bytes[&7].upload, 500);
@@ -766,7 +857,7 @@ mod tests {
         interval.record(10, 200, kind, &data);
         interval.record(20, 300, kind, &data);
         let tcp = row(10, Protocol::Tcp, local);
-        let mut rows = [
+        let mut rows = vec![
             tcp.clone(), row(20, Protocol::Tcp, local), tcp.clone(), tcp,
             row(10, Protocol::Udp, local),
         ];
@@ -783,7 +874,7 @@ mod tests {
         let counters = Counters::default();
         let (send, data) = v4(42, [192, 0, 2, 1], [192, 0, 2, 2]);
         let emit = || counters.interval.lock().unwrap().record(7, 500, send, &data);
-        let mut take = |tick| samples.take(&counters, tick, &mut [], local_ips());
+        let mut take = |tick| samples.take(&counters, tick, &mut Vec::new(), local_ips());
         let upload = |sample: AppSample| sample.bytes[&7].per_second(sample.elapsed_ms).upload;
         assert!(take(0).is_none());
         emit();
@@ -810,8 +901,8 @@ mod tests {
             interval.record(7, 500, kind, &data);
             interval.record(8, 900, kind, &data);
         };
-        let blank = [row(7, Protocol::Udp, local), row(8, Protocol::Udp, local)];
-        assert!(samples.take(&counters, 0, &mut [], local_ips()).is_none());
+        let blank = vec![row(7, Protocol::Udp, local), row(8, Protocol::Udp, local)];
+        assert!(samples.take(&counters, 0, &mut Vec::new(), local_ips()).is_none());
         emit();
         let mut first = blank.clone();
         assert!(samples.take(&counters, 1_000, &mut first, local_ips()).is_some());
@@ -837,19 +928,88 @@ mod tests {
         interval.record(7, 300, send, &data);
         let wildcard = row(7, Protocol::Udp, [0; 4]);
         let exact = row(7, Protocol::Udp, local);
-        let mut ambiguous = [wildcard.clone(), exact.clone()];
+        let mut ambiguous = vec![wildcard.clone(), exact.clone()];
         samples.attach(&mut ambiguous, interval.endpoints.clone(), 1_000);
         assert!(ambiguous.iter().all(|row| !row.has_stats));
-        let mut duplicate = [exact.clone(), exact];
+        let mut duplicate = vec![exact.clone(), exact];
         samples.attach(&mut duplicate, interval.endpoints.clone(), 1_000);
         assert!(duplicate.iter().all(|row| !row.has_stats));
-        let mut sole = [wildcard.clone()];
+        let mut sole = vec![wildcard.clone()];
         samples.attach(&mut sole, interval.endpoints, 1_000);
         assert_eq!(sole[0].upload_speed, 300);
-        samples.attach(&mut [], HashMap::new(), 1_000);
-        let mut reused = [wildcard];
+        samples.attach(&mut Vec::new(), HashMap::new(), 1_000);
+        let mut reused = vec![wildcard];
         samples.attach(&mut reused, HashMap::new(), 1_000);
         assert!(!reused[0].has_stats);
+    }
+
+    #[test]
+    fn short_tcp_is_transient_and_never_guesses_an_initiator_or_supports_close() {
+        let counters = Counters::default();
+        let mut samples = Samples::default();
+        samples.take(&counters, 0, &mut Vec::new(), local_ips());
+        let local = [192, 0, 2, 1];
+        let (kind, data) = v4(10, local, [192, 0, 2, 2]);
+        counters.interval.lock().unwrap().record(7, 500, kind, &data);
+        for tick in [2_000, 2_100] {
+            let mut rows = Vec::new();
+            samples.take(&counters, tick, &mut rows, local_ips());
+            assert_eq!(rows.len(), 1);
+            let c = &rows[0];
+            assert_eq!(c.state, "RECENT");
+            assert_eq!(c.process, "PID 7");
+            assert_eq!(c.direction, FlowDirection::Unknown);
+            assert_eq!(c.upload_speed, 250);
+            assert!(!c.is_closable());
+        }
+        let mut live = vec![row(7, Protocol::Tcp, local)];
+        samples.take(&counters, 2_200, &mut live, local_ips());
+        assert_eq!(live.len(), 1, "a socket visible again must not gain a duplicate");
+        let mut idle = Vec::new();
+        samples.take(&counters, 4_000, &mut idle, local_ips());
+        assert!(idle.is_empty());
+    }
+
+    #[test]
+    fn udp_datagrams_show_the_actual_peer_and_direction_even_if_speed_rounds_to_zero() {
+        let mut interval = Interval::default();
+        for (id, peer) in [(42, 2), (43, 3)] {
+            let (kind, data) = v4(id, [192, 0, 2, 1], [192, 0, 2, peer]);
+            interval.record(9, 1, kind, &data);
+        }
+        let mut rows = vec![row(9, Protocol::Udp, [0; 4])];
+        Samples::default().attach(&mut rows, interval.endpoints, 2_000);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].direction, FlowDirection::Sent);
+        assert_eq!(rows[1].direction, FlowDirection::Received);
+        assert!(rows.iter().all(|c| c.remote.port == 443 && c.total_bytes == 1));
+        assert!(rows.iter().all(|c| c.download_speed == 0 && c.upload_speed == 0));
+    }
+
+    #[test]
+    fn estats_rows_do_not_duplicate_etw_and_recent_details_are_bounded() {
+        let mut interval = Interval { local_ips: local_ips(), ..Default::default() };
+        let local = [192, 0, 2, 1];
+        let (kind, data) = v4(11, local, [192, 0, 2, 2]);
+        interval.record(7, 500, kind, &data);
+        let mut rows = vec![row(7, Protocol::Tcp, local)];
+        rows[0].has_stats = true;
+        rows[0].download_speed = 100;
+        Samples::default().attach(&mut rows, interval.endpoints, 1_000);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].download_speed, 100);
+        let mut flood = Interval { local_ips: local_ips(), ..Default::default() };
+        let (kind, mut data) = v4(42, local, [192, 0, 2, 2]);
+        for port in 1..=MAX_RECENT + 10 {
+            data[16..18].copy_from_slice(&(port as u16).to_be_bytes());
+            flood.record(7, 10, kind, &data);
+        }
+        assert_eq!(flood.pids[&7].upload, (MAX_RECENT as u64 + 10) * 10);
+        rows.clear();
+        Samples::default().attach(&mut rows, flood.endpoints.clone(), RECENT_INTERVAL_MS + 1);
+        assert!(rows.is_empty());
+        Samples::default().attach(&mut rows, flood.endpoints, 1_000);
+        assert_eq!(rows.len(), MAX_RECENT);
     }
 
     /// Pin the full id → (direction, protocol, local-port offset) table.

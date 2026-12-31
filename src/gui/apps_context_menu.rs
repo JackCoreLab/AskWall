@@ -241,6 +241,20 @@ pub fn show(
         }
     }
 
+    track(hwnd, menu)
+}
+
+pub(super) fn show_family(hwnd: HWND, count: usize, open: bool) -> Option<u16> {
+    let menu = unsafe { CreatePopupMenu() }.ok()?;
+    let toggle = if open { "context.collapse" } else { "context.expand" };
+    append_string(menu, IDM_PROPERTIES, &rust_i18n::t!(toggle), true);
+    append_separator(menu);
+    append_string(menu, IDM_ALLOW, &rust_i18n::t!("context.allow_selection", count = count), true);
+    append_string(menu, IDM_BLOCK, &rust_i18n::t!("context.block_selection", count = count), true);
+    track(hwnd, menu)
+}
+
+fn track(hwnd: HWND, menu: windows::Win32::UI::WindowsAndMessaging::HMENU) -> Option<u16> {
     let mut pt = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut pt);
@@ -471,6 +485,8 @@ mod tests {
             timestamp: 0,
             timer: 0,
             hash: None,
+            update_identity: None,
+            review_change: false,
             comment: None,
         }
     }

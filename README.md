@@ -5,7 +5,7 @@
 
 <p align="center">
   <strong>Choose which Windows apps can connect.</strong><br>
-  Get one prompt when a new app is first blocked. AskWall remembers your choice.
+  Review a new app’s first blocked connection, decide now or later, and see live network activity.
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@
 
 ## Start on Windows x64
 
-1. **Choose a download.** The standalone EXE stores settings in `%APPDATA%\AskWall`. For portable mode, extract the entire ZIP to a writable folder. Keep `AskWall.ini` beside `AskWall.exe`.
+1. **Choose a download.** The standalone EXE stores settings in `%APPDATA%\AskWall`. For portable mode, extract the entire ZIP to a writable folder. Keep `AskWall.ini` beside `AskWall.exe`. When updating a portable copy, keep your existing settings and rules.
 2. **Start AskWall as administrator.** Check your rules before turning on **Protection**. A fresh profile starts with protection off and network alerts on.
 3. **Open an app.** The first time an eligible connection is blocked, review the publisher, file path and destination. Choose **Allow** or **Block**. If the app has already reported a connection error, retry the connection after allowing it.
 
@@ -42,17 +42,26 @@
   </picture>
 </p>
 
-Unsure about a request? Close the prompt. The current rules stay in effect and AskWall won't keep asking. Find the app under **Apps → Pending** when you're ready. A publisher marked **Unverified** comes from file or installation metadata.
+AskWall remembers your choice. If you're unsure, close the prompt and return to **Apps → Pending** later. The current rules stay in effect. Repeated attempts by the same unchanged program won't reopen the prompt. A new component or an update that AskWall cannot verify may need a separate decision.
+
+**Unverified** means the publisher name came from the file or its installation record. Check the executable path before allowing access.
 
 | What you want to do | Where to go |
 | --- | --- |
 | Change a decision | In **Apps**, check or uncheck the program. Search by name, publisher or path with **Ctrl+F**. |
+| Manage components | AskWall groups related files when it can verify a shared installation and signing certificate. Expand a group to control each file. A group choice applies only to listed files. In a shared prompt, uncheck files to leave them pending. |
+| Keep the list tidy after updates | Verified upgrades can reuse the original row. Versions still installed keep separate decisions. Review **Missing files** before removing old entries from **Edit**. |
 | Allow a program briefly | Right-click one app and choose **Allow for**. Keep AskWall running so it can withdraw access on time. |
 | Change several apps | Ctrl-click or Shift-click rows, then right-click. The menu shows the count. One confirmation covers the entire selection when allowing access. |
 | Manage one Windows service | Use **Services**. Allowing a shared host can affect multiple services, so AskWall asks first. |
-| See which app is sending data | Check the upload and download columns in **Apps**. Open **Connections** for individual endpoints. |
+| See which app is sending data | Check the upload and download columns in **Apps**. Open **Connections** for endpoints, direction when known and recent activity from short connections. |
 
-Rates include traffic to other devices on your LAN and the internet. Traffic within the same PC is excluded. If you use a local proxy, the external traffic may appear under the proxy.
+## Read the traffic columns
+
+- **On-device traffic** means the sampled traffic stayed on this PC. Rates count traffic to other devices on your LAN and the internet.
+- **Local proxy** means the app has an established TCP connection to a recognized proxy on this PC. The app and proxy have separate permissions. The proxy's external traffic counts toward the proxy process, so the client can show `0 B/s` while online. If the app also connects directly, you can see the adapter alongside the proxy label.
+
+AskWall recognizes explicit loopback addresses and ports in Windows proxy settings and proxy environment variables inherited at launch. Private app settings and automatic proxy scripts may go undetected.
 
 ## Control when you're interrupted
 

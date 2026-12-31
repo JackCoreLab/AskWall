@@ -77,7 +77,7 @@ use super::ids::{
     IDM_EMERGENCY_RESET, IDM_EXIT, IDM_EXPLORE, IDM_EXPORT, IDM_FIND, IDM_FONT, IDM_IMPORT,
     IDM_HOST_CONNECTIONS, IDM_HOST_SERVICES,
     IDM_LOGCLEAR, IDM_OPENRULESEDITOR, IDM_PROPERTIES, IDM_PURGE_TIMERS,
-    IDM_PURGE_UNUSED, IDM_REFRESH, IDM_RELEASES, IDM_RELOAD_PROFILE, IDM_REMOVE_FROM_PROFILE,
+    IDM_PURGE_MISSING, IDM_PURGE_UNUSED, IDM_REFRESH, IDM_RELEASES, IDM_RELOAD_PROFILE, IDM_REMOVE_FROM_PROFILE,
     IDM_SELECT_ALL, IDM_SETTINGS, IDM_SHOW_IN_LIST,
     IDM_SHOWFILENAMESONLY_CHK, IDM_SHOWSEARCHBAR_CHK, IDM_SIZE_EXTRALARGE, IDM_SIZE_LARGE,
     IDM_SIZE_SMALL, IDM_TAB_NEXT, IDM_TAB_PREV,
@@ -88,6 +88,8 @@ use super::ids::{
     IDM_VIEW_DETAILS, IDM_VIEW_ICON, IDM_VIEW_TILE, IDM_ZOOM, TAB_LISTVIEW_IDS,
 };
 use rust_i18n::t;
+mod families;
+mod first_alerts;
 mod inventory;
 use inventory::app_metadata;
 
@@ -151,6 +153,8 @@ impl Default for NetworkSortState {
 struct AppTraffic {
     rate: Traffic,
     interfaces: Vec<String>,
+    // One or more live outbound connections to a configured local proxy.
+    has_local_proxy: bool,
 }
 
 impl AppTraffic {
@@ -159,7 +163,14 @@ impl AppTraffic {
     }
 
     fn interface_label(&self) -> String {
-        if self.rate.scope == Scope::OnDevice {
+        if self.has_local_proxy {
+            let proxy = t!("rc_prompt.local_proxy");
+            if self.interfaces.is_empty() {
+                proxy.into_owned()
+            } else {
+                format!("{proxy} · {}", self.interfaces.join(", "))
+            }
+        } else if self.rate.scope == Scope::OnDevice {
             t!("column.loopback_only").into_owned()
         } else {
             self.interfaces.join(", ")
@@ -212,7 +223,8 @@ struct PendingPrompt {
     id: u64,
     app: crate::profile::App,
     parent: HWND,
-    identity_requested: bool,
+    queued_at: Option<std::time::Instant>,
+    displayed_hash: Option<String>,
     remote: String,
     sound: bool,
 }
@@ -347,6 +359,8 @@ struct WndState {
     /// Last observed WFP state. An unreadable provider is not evidence of an empty one.
     protection: Cell<Option<bool>>,
     policy_pending: Cell<bool>,
+    /// None until this window has committed its own loopback policy.
+    local_proxies: std::cell::RefCell<Option<crate::install::proxy::Endpoints>>,
     /// Cached SCM enumeration for the Apps → Services tab. Populated
     /// on WM_CREATE and refreshed by IDM_REFRESH (F5). Kept in
     /// memory so tab-switch + search-filter repaints don't re-walk
@@ -393,6 +407,11 @@ struct WndState {
     /// code enqueues every File-kind app path once.
     signed_tx: std::cell::RefCell<Option<std::sync::mpsc::Sender<std::path::PathBuf>>>,
     app_inventory: std::cell::RefCell<inventory::Entries>,
+    inventory_checked: Cell<Option<std::time::Instant>>,
+    families: std::cell::RefCell<Vec<families::Family>>,
+    /// Same total as the Apps group headers. An expanded child is not another app.
+    apps_top_level: Cell<i32>,
+    expanded_families: std::cell::RefCell<std::collections::HashSet<std::path::PathBuf>>,
     package_icons: std::cell::RefCell<std::collections::HashMap<String, i32>>,
     inventory_job: std::cell::RefCell<Option<inventory::Job>>,
     /// Most recently right-clicked listview row, set on NM_RCLICK
@@ -500,6 +519,7 @@ impl WndState {
             ),
             protection: Cell::new(None),
             policy_pending: Cell::new(false),
+            local_proxies: std::cell::RefCell::new(None),
             services: std::cell::RefCell::new(Vec::new()),
             uwp_packages: std::cell::RefCell::new(Vec::new()),
             context_target: std::cell::RefCell::new(None),
@@ -513,6 +533,10 @@ impl WndState {
             use_certificates_flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             signed_tx: std::cell::RefCell::new(None),
             app_inventory: Default::default(),
+            inventory_checked: Cell::new(None),
+            families: Default::default(),
+            apps_top_level: Cell::new(0),
+            expanded_families: Default::default(),
             package_icons: Default::default(),
             inventory_job: Default::default(),
             tray_added: Cell::new(false),
@@ -546,6 +570,8 @@ const EVENT_DRAIN_BATCH: usize = 256;
 /// minutes.
 const TIMER_APP_EXPIRY: usize = 9005;
 const TIMER_POLICY_RETRY: usize = 9010;
+const TIMER_PROXY_CHECK: usize = 9011;
+const PROXY_CHECK_MS: u32 = 5_000;
 
 
 /// Save header changes after the native control finishes committing its order.
@@ -705,6 +731,7 @@ fn build_main_menu() -> windows::core::Result<OwnedMenu> {
         append_string(edit, IDM_SELECT_ALL, &t!("context.select_all"))?;
         append_separator(edit)?;
         append_string(edit, IDM_PURGE_UNUSED, &t!("edit.purge_unused"))?;
+        append_string(edit, IDM_PURGE_MISSING, &t!("edit.purge_missing"))?;
         append_string(edit, IDM_PURGE_TIMERS, &t!("edit.purge_timers"))?;
         append_separator(edit)?;
         append_string(edit, IDM_TRAY_LOGSHOW, &t!("tooltip.open_log_file"))?;
@@ -858,9 +885,15 @@ unsafe extern "system" fn wnd_proc(
                 let info = unsafe { &mut *(lparam.0 as *mut NMTBGETINFOTIPW) };
                 fill_toolbar_tooltip(hwnd, info);
             }
-            if nmhdr.idFrom == IDC_APPS_PROFILE as usize && nmhdr.code == NM_DBLCLK {
+            if nmhdr.idFrom == IDC_APPS_PROFILE as usize
+                && matches!(nmhdr.code, windows::Win32::UI::Controls::NM_CLICK | NM_DBLCLK)
+            {
                 let activate = unsafe { &*(lparam.0 as *const NMITEMACTIVATE) };
                 if let Some(state) = unsafe { state_ref(hwnd) } {
+                    let double = nmhdr.code == NM_DBLCLK;
+                    if families::click(state, activate, double) || !double {
+                        return LRESULT(0);
+                    }
                     if let Some(path) = host_row_path(state, activate.iItem) {
                         show_host_view(hwnd, state, &path, IDC_NETWORK);
                     }
@@ -1088,6 +1121,13 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(1)
         }
+        windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE => {
+            // Do not rebuild inside a synchronous system-wide broadcast.
+            if unsafe { state_ref(hwnd) }.is_some_and(|s| s.local_proxies.borrow().is_some()) {
+                unsafe { SetTimer(hwnd, TIMER_PROXY_CHECK, 150, None); }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_TIMER => {
             if wparam.0 == TIMER_SAVE_COLUMNS {
                 unsafe {
@@ -1108,6 +1148,11 @@ unsafe extern "system" fn wnd_proc(
                 if let Some(state) = unsafe { state_ref(hwnd) } {
                     drain_events(hwnd, state);
                     inventory::drain(state);
+                    inventory::tick(state);
+                }
+            } else if wparam.0 == TIMER_PROXY_CHECK {
+                if let Some(state) = unsafe { state_ref(hwnd) } {
+                    check_proxy_settings(hwnd, state);
                 }
             } else if wparam.0 == TIMER_POLICY_RETRY {
                 unsafe { let _ = KillTimer(hwnd, TIMER_POLICY_RETRY); }
@@ -1122,7 +1167,7 @@ unsafe extern "system" fn wnd_proc(
                 }
             } else if wparam.0 == TIMER_HASH_CHECK {
                 if let Some(state) = unsafe { state_ref(hwnd) } {
-                    check_hash_drift(hwnd, state);
+                    check_hash_drift(hwnd, state, false);
                 }
             }
             LRESULT(0)
@@ -1344,7 +1389,7 @@ fn on_create(hwnd: HWND) -> Result<(), String> {
     let ready = maybe_run_first_run_wizard(hwnd, state);
     if ready || state.filters_active() {
         expire_timed_apps(hwnd, state);
-        check_hash_drift(hwnd, state);
+        check_hash_drift(hwnd, state, true);
     }
     if ready {
         try_auto_enable_filters_at_startup(hwnd, state);
@@ -1471,6 +1516,9 @@ fn note_events_unavailable(state: &WndState) {
 
 fn publish_protection(hwnd: HWND, state: &WndState, active: Option<bool>) {
     state.protection.set(active);
+    if active == Some(false) {
+        track_proxy_settings(hwnd, state, None);
+    }
     sync_toolbar_switches(state);
     update_titlebar_icon(hwnd, state.filters_active());
     for lv in &state.listviews[..3] {
@@ -1985,12 +2033,23 @@ fn classify_drop(ctx: &DropContext<'_>) -> DropDisposition {
     }
 }
 
-/// The "-> addr:port" remote label for a prompt row. ASCII arrow —
-/// Segoe UI in dialog mode renders U+2192 as a placeholder box on some
-/// systems; "->" round-trips cleanly.
-fn format_remote(details: &crate::wfp::events::NetEventDetails) -> String {
+/// For proxy traffic the event identifies the local hop, not a final website.
+fn format_remote(
+    details: &crate::wfp::events::NetEventDetails,
+    proxies: Option<&crate::install::proxy::Endpoints>,
+) -> String {
     match (details.remote_addr, details.remote_port) {
-        (Some(addr), Some(port)) => format!("-> {addr}:{port}"),
+        (Some(addr), Some(port)) => {
+            let endpoint = std::net::SocketAddr::new(addr.to_canonical(), port);
+            if details.protocol == Some(6)
+                && details.direction != Some(crate::wfp::events::NetDirection::Inbound)
+                && proxies.is_some_and(|set| set.contains(&endpoint))
+            {
+                format!("{} · {endpoint}", t!("rc_prompt.local_proxy"))
+            } else {
+                format!("-> {endpoint}")
+            }
+        }
         (Some(addr), None) => format!("-> {addr}"),
         _ => String::new(),
     }
@@ -2087,6 +2146,41 @@ fn app_index(apps: &[crate::profile::App], path: &std::path::Path) -> Option<usi
     })
 }
 
+fn path_is_referenced(
+    state: &WndState,
+    profile: &crate::profile::Profile,
+    old: &std::path::Path,
+    new: &std::path::Path,
+) -> bool {
+    let keys = [path_match_key(old), path_match_key(new)];
+    [profile, &state.app.internal_profile].into_iter().any(|source| {
+        let paths = families::references(source);
+        keys.iter().any(|key| paths.contains(key))
+    })
+}
+
+fn verified_replacement(
+    state: &WndState,
+    profile: &crate::profile::Profile,
+    path: &std::path::Path,
+) -> Option<(usize, crate::profile::App)> {
+    use super::trusted_update;
+    if !state.app.settings.borrow().use_hashes || !trusted_update::is_versioned(path) {
+        return None;
+    }
+    // Avoid reading or verifying unrelated executables during event draining.
+    let old = profile.apps.iter().find(|a| {
+        a.update_identity.is_some() && trusted_update::same_component_path(&a.path, path)
+    })?;
+    if state.pending_prompts.borrow().contains_key(&old.path)
+        || path_is_referenced(state, profile, &old.path, path)
+        || !crate::package_identity::definitely_missing(&old.path)
+    {
+        return None;
+    }
+    trusted_update::replacement(&profile.apps, path)
+}
+
 fn auto_catalog_drops(
     hwnd: HWND,
     state: &WndState,
@@ -2103,6 +2197,7 @@ fn auto_catalog_drops(
     {
         let profile = state.app.profile.borrow();
         let cats = state.categorized_filter_ids.borrow();
+        let proxies = state.local_proxies.borrow();
         let settings = state.app.settings.borrow();
         let pending = state.pending_prompts.borrow();
         for event in events {
@@ -2152,12 +2247,12 @@ fn auto_catalog_drops(
                         }
                     };
                     if action == DropDisposition::CatalogNew && new_apps[slot].1.is_none() {
-                        new_apps[slot].1 = Some(format_remote(details));
+                        new_apps[slot].1 = Some(format_remote(details, proxies.as_ref()));
                     }
                 }
                 DropDisposition::FirstPrompt => {
                     if seen.insert(path.clone()) {
-                        for_prompt.push((path.clone(), format_remote(details)));
+                        for_prompt.push((path.clone(), format_remote(details, proxies.as_ref())));
                     }
                 }
             }
@@ -2173,8 +2268,10 @@ fn auto_catalog_drops(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
-    // Every discovered app starts blocked. Publisher/signature metadata is
-    // display-only; permission changes require an explicit user Allow action.
+    // A new executable remains undecided unless it replaces one unique,
+    // verified component. Resolve competing successors before changing any row.
+    let versions: Vec<_> = new_indices.keys()
+        .filter(|path| super::trusted_update::is_versioned(path)).collect();
     let mut upgraded = Vec::new();
     {
         let mut profile = state.app.profile.borrow_mut();
@@ -2182,12 +2279,18 @@ fn auto_catalog_drops(
             if app_index(&profile.apps, &path).is_some() {
                 continue;
             }
+            if !versions.is_empty() && versions.iter()
+                .filter(|other| super::trusted_update::same_component_path(other, &path))
+                .take(2).count() == 1
+            {
+                if let Some((index, next)) = verified_replacement(state, &profile, &path) {
+                    upgraded.push((index, std::mem::replace(&mut profile.apps[index], next)));
+                    continue;
+                }
+            }
             if let Some(index) = crate::package_identity::previous_version(&profile.apps, &path) {
                 let old = &profile.apps[index];
-                let referenced = profile.custom_rules.iter().filter_map(|r| r.apps.as_deref())
-                    .chain(profile.rule_configs.iter().filter_map(|r| r.apps.as_deref()))
-                    .flat_map(|s| s.split('|'))
-                    .any(|p| path_match_key(std::path::Path::new(p.trim())) == path_match_key(&old.path));
+                let referenced = path_is_referenced(state, &profile, &old.path, &path);
                 // Never expand a path-scoped custom rule or bypass a pinned hash.
                 // Such updates stay blocked until reviewed in the application list.
                 if !referenced && !state.pending_prompts.borrow().contains_key(&old.path)
@@ -2215,6 +2318,8 @@ fn auto_catalog_drops(
                 timestamp: now,
                 timer: 0,
                 hash: None,
+                update_identity: None,
+                review_change: false,
                 comment: None,
             };
             profile.apps.push(app);
@@ -2249,7 +2354,7 @@ fn process_connect_prompts(
     new_apps: &[(std::path::PathBuf, String)],
 ) {
     let profile = state.app.profile.borrow();
-    let mut sound = state.app.settings.borrow().notification_sound;
+    let now = std::time::Instant::now();
     for (path, remote) in new_apps {
         let Some(app) = profile.apps.iter().find(|a| a.path == *path) else {
             continue;
@@ -2266,20 +2371,12 @@ fn process_connect_prompts(
                 id,
                 app: app.clone(),
                 parent: hwnd,
-                identity_requested: false,
+                queued_at: Some(now),
+                displayed_hash: None,
                 remote: remote.clone(),
-                sound,
+                sound: false,
             },
         );
-        // A cache hit for a path alone cannot prove the current binary's signer.
-        // Show the real filename first and request a fresh display snapshot.
-        if !super::connect_dialog::show_async(hwnd, path, remote, None, id) {
-            // Window creation failed -- don't leave a stuck guard that
-            // would suppress this app's prompt for the rest of the session.
-            state.pending_prompts.borrow_mut().remove(path);
-        } else {
-            sound = false; // At most one sound per event batch.
-        }
     }
 }
 
@@ -2429,7 +2526,7 @@ fn on_connect_block(hwnd: HWND, wparam: WPARAM) {
     };
     // take() the path by token; a forged / stale wparam is a safe miss
     // (no Box::from_raw on an attacker integer). Fable sweep #19.
-    let Some(path) = take_current_prompt(state, wparam) else {
+    let Some((path, _reviewed_file)) = take_current_prompt(state, wparam) else {
         return;
     };
 
@@ -2517,7 +2614,7 @@ fn on_connect_allow(hwnd: HWND, wparam: WPARAM) {
     };
     // take() the path by token; a forged / stale wparam is a safe miss
     // (no Box::from_raw on an attacker integer). Fable sweep #19.
-    let Some(path) = take_current_prompt(state, wparam) else {
+    let Some((path, _reviewed_file)) = take_current_prompt(state, wparam) else {
         return;
     };
 
@@ -2626,7 +2723,10 @@ fn on_connect_prompt_closed(hwnd: HWND, wparam: WPARAM) {
 }
 
 /// A queued click is valid only for the prompt and app decision it displayed.
-fn take_current_prompt(state: &WndState, token: WPARAM) -> Option<std::path::PathBuf> {
+fn take_current_prompt(
+    state: &WndState,
+    token: WPARAM,
+) -> Option<(std::path::PathBuf, Option<std::fs::File>)> {
     let event = super::msg_slab::take::<super::connect_dialog::PromptEvent>(token.0)?;
     let mut pending = state.pending_prompts.borrow_mut();
     let prompt = pending.get(&event.path)?;
@@ -2640,8 +2740,29 @@ fn take_current_prompt(state: &WndState, token: WPARAM) -> Option<std::path::Pat
         .apps
         .iter()
         .any(|app| super::prompt_checks::decision_unchanged(app, &prompt.app));
-    pending.remove(&event.path);
-    unchanged.then_some(event.path)
+    let prompt = pending.remove(&event.path)?;
+    drop(pending);
+    if !unchanged { return None; }
+    let reviewed = if let Some(expected) = prompt.displayed_hash {
+        let path = crate::profile::App::resolve(&event.path);
+        let Some(file) = super::trusted_update::lock_sample(&path, &expected) else {
+            // The click applied to a different image. Leave its replacement pending.
+            if let Some(app) = state.app.profile.borrow_mut().apps.iter_mut()
+                .find(|a| a.path == event.path)
+            {
+                app.prompt_shown = false;
+                app.review_change = true;
+            }
+            save_profile_to_disk(state);
+            let name = event.path.file_name().unwrap_or_default().to_string_lossy();
+            set_status_text(state.status.get(), 0, &t!("status.hash_drift_one", name = name));
+            return None;
+        };
+        Some(file)
+    } else {
+        None
+    };
+    Some((event.path, reviewed))
 }
 
 fn cancel_changed_prompts(state: &WndState) {
@@ -2799,6 +2920,14 @@ fn drain_events(hwnd: HWND, state: &WndState) {
             None,
         );
     }
+    // A verified replacement can install a new set of filter IDs. Classify
+    // the original events for the file log before processing replacements.
+    if !batch.is_empty() {
+        let settings = state.app.settings.borrow();
+        let categories = state.categorized_filter_ids.borrow();
+        let mut writer = state.event_log_writer.borrow_mut();
+        for event in &batch { writer.append(event, &settings, &categories); }
+    }
     let filters_active = state.filters_active();
     let old_count = state.app.profile.borrow().apps.len();
     let new_apps = if filters_active && !batch.is_empty() {
@@ -2808,32 +2937,19 @@ fn drain_events(hwnd: HWND, state: &WndState) {
     };
     let profile_changed = state.app.profile.borrow().apps.len() != old_count;
 
-    // Queue notifications before disk logging, hashing, list population or WFP
-    // updates. Their dedicated message loop can paint while this thread works.
+    // Reserve before list updates. The inventory worker prepares each alert.
     let notify = state.app.settings.borrow().enable_notifications;
     if filters_active && notify && !new_apps.is_empty()
         && !(state.app.settings.borrow().notification_fullscreen_silent && is_user_in_fullscreen())
     {
         process_connect_prompts(hwnd, state, &new_apps);
-        inventory::schedule(state);
     }
 
-    let settings = state.app.settings.borrow();
-    let mut log = state.event_log.borrow_mut();
-    let mut writer = state.event_log_writer.borrow_mut();
-    let mut new_arrivals = false;
-    let categories = state.categorized_filter_ids.borrow();
-    for event in batch {
-        writer.append(&event, &settings, &categories);
-        if settings.enable_ui_log {
-            append_ui_event(&state.log_head, &mut log, event);
-            new_arrivals = true;
-        }
+    let new_arrivals = !batch.is_empty() && state.app.settings.borrow().enable_ui_log;
+    if new_arrivals {
+        let mut log = state.event_log.borrow_mut();
+        for event in batch { append_ui_event(&state.log_head, &mut log, event); }
     }
-    drop(categories);
-    drop(writer);
-    drop(log);
-    drop(settings);
 
     if profile_changed {
         save_profile_to_disk(state);
@@ -3201,7 +3317,11 @@ fn update_item_count(state: &WndState, slot: usize) {
         return;
     };
     if lv.0 != 0 && state.status.get().0 != 0 {
-        let count = unsafe { SendMessageW(lv, windows_lvm_getitemcount(), WPARAM(0), LPARAM(0)) }.0;
+        let count = if slot == 0 {
+            state.apps_top_level.get()
+        } else {
+            unsafe { SendMessageW(lv, windows_lvm_getitemcount(), WPARAM(0), LPARAM(0)).0 as i32 }
+        };
         let text = if count == 0 {
             t!("status.empty").to_string()
         } else {
@@ -3275,6 +3395,7 @@ fn on_command(hwnd: HWND, id: u32, notif: u32) {
         IDM_EMERGENCY_RESET => on_emergency_reset(hwnd),
         IDM_CHECKUPDATES => on_check_updates_manual(hwnd),
         IDM_PURGE_UNUSED => on_purge_unused(hwnd),
+        IDM_PURGE_MISSING => families::purge_missing(hwnd),
         IDM_PURGE_TIMERS => on_purge_timers(hwnd),
         IDM_FIND => on_focus_search(hwnd),
         IDM_LOGCLEAR | IDM_TRAY_LOGCLEAR => on_log_clear(hwnd),
@@ -3319,6 +3440,9 @@ fn on_apps_context_menu(hwnd: HWND, listview_id: i32, activate: &NMITEMACTIVATE)
         Some(s) => s,
         None => return,
     };
+    if listview_id == IDC_APPS_PROFILE && families::menu(hwnd, state, activate.iItem) {
+        return;
+    }
     // Map the clicked listview row back to its source-vec index
     // via the `lParam` the populator stamped at insert time. The
     // listview row index alone is stale once filters skip rows.
@@ -3378,7 +3502,9 @@ fn on_apps_context_menu(hwnd: HWND, listview_id: i32, activate: &NMITEMACTIVATE)
         hwnd, &target, &rule_items, selection.paths.len(), selection.hosts > 0,
     ) {
         Some(id @ (IDM_ALLOW | IDM_BLOCK | IDM_TIMER_15MIN | IDM_TIMER_30MIN | IDM_TIMER_1HR | IDM_TIMER_4HR)) => {
-            on_context_access(hwnd, state, &target, &selection, id);
+            if selection.paths.contains(&target.binary_path) {
+                apply_access(hwnd, state, &target.display_name, &selection, id);
+            }
         }
         Some(IDM_HOST_CONNECTIONS) => show_host_view(hwnd, state, &target.binary_path, IDC_NETWORK),
         Some(IDM_HOST_SERVICES) => show_host_view(hwnd, state, &target.binary_path, IDC_APPS_SERVICE),
@@ -3758,6 +3884,7 @@ fn explore_path(hwnd: HWND, path: &std::path::Path) {
 /// Select + scroll to the Apps-Profile row whose stamped source index
 /// maps to `path`.
 fn select_apps_row_by_path(state: &WndState, path: &std::path::Path) {
+    families::reveal(state, path);
     let lv = state.listviews[0].get();
     if lv.0 == 0 {
         return;
@@ -3789,10 +3916,23 @@ fn show_app_in_list(hwnd: HWND, state: &WndState, path: &std::path::Path) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let known = {
+    let mut known = {
         let profile = state.app.profile.borrow();
         app_index(&profile.apps, path).map(|i| profile.apps[i].path.clone())
     };
+    if known.is_none() {
+        let update = verified_replacement(state, &state.app.profile.borrow(), path);
+        if let Some((index, next)) = update {
+            let previous = std::mem::replace(&mut state.app.profile.borrow_mut().apps[index], next);
+            if !save_profile_to_disk(state) {
+                state.app.profile.borrow_mut().apps[index] = previous;
+                return;
+            }
+            reinstall_filters_if_active(hwnd, state);
+            state.rows_dirty[0].set(true);
+            known = Some(path.to_path_buf());
+        }
+    }
     let path = known.as_deref().unwrap_or(path);
     let added = {
         let mut profile = state.app.profile.borrow_mut();
@@ -3809,6 +3949,8 @@ fn show_app_in_list(hwnd: HWND, state: &WndState, path: &std::path::Path) {
                 timestamp: now,
                 timer: 0,
                 hash: None,
+                update_identity: None,
+                review_change: false,
                 comment: None,
             });
             true
@@ -3934,7 +4076,10 @@ fn on_network_context_menu(hwnd: HWND, activate: &NMITEMACTIVATE) {
     let Some(conn) = conn else {
         return;
     };
-    let path = super::connections::process_full_path(conn.pid);
+    // A recent flow may outlive its process. Resolve actions from this
+    // observation only, never by looking up a potentially recycled PID.
+    let path = connection_path(&state.network_snapshot.borrow().process_paths, &conn)
+        .map(std::path::Path::to_owned);
     let target = super::net_log_context_menu::NetContextTarget {
         has_path: path.is_some(),
         is_closable: conn.is_closable(),
@@ -4095,6 +4240,9 @@ fn run_focused_apps_command(hwnd: HWND, state: &WndState, listview_id: i32, cmd:
     if row < 0 {
         return;
     }
+    if listview_id == IDC_APPS_PROFILE && cmd == IDM_PROPERTIES && families::toggle(state, row) {
+        return;
+    }
     let Some(src) = listview_item_param(lv, row).map(|p| p as usize) else {
         return;
     };
@@ -4216,8 +4364,10 @@ fn accel_show_in_list(hwnd: HWND, state: &WndState, tab: usize) {
         let Some(src) = listview_item_param(lv, row).map(|p| p as usize) else {
             return;
         };
-        let pid = state.connections.borrow().get(src).map(|c| c.pid);
-        pid.and_then(super::connections::process_full_path)
+        let snapshot = state.network_snapshot.borrow();
+        state.connections.borrow().get(src)
+            .and_then(|c| connection_path(&snapshot.process_paths, c))
+            .map(std::path::Path::to_owned)
     } else {
         let Some(index) = log_event_index(state, lv, row) else { return };
         let log = state.event_log.borrow();
@@ -4273,169 +4423,47 @@ fn on_connection_custom_draw(state: &WndState, lparam: LPARAM) -> LRESULT {
     LRESULT(CDRF_NEWFONT as isize)
 }
 
-/// NM_CUSTOMDRAW handler for the Apps Profile / Services / UWP
-/// listviews. Picks a row background color following upstream
-/// simplewall's highlighting scheme (subset for now: Invalid +
-/// System). The two-phase dance — return CDRF_NOTIFYITEMDRAW on
-/// the prepaint stage so the listview asks us again per-item,
-/// then set clrTextBk + return CDRF_NEWFONT — is the standard
-/// Win32 idiom for per-row colors.
-fn on_apps_custom_draw(_hwnd: HWND, lparam: LPARAM, listview_id: i32) -> LRESULT {
-    let nmlv = unsafe { &mut *(lparam.0 as *mut NMLVCUSTOMDRAW) };
-    match nmlv.nmcd.dwDrawStage {
-        x if x == CDDS_PREPAINT => LRESULT(CDRF_NOTIFYITEMDRAW as isize),
-        x if x == CDDS_ITEMPREPAINT => {
-            let lv = nmlv.nmcd.hdr.hwndFrom;
-            let row = nmlv.nmcd.dwItemSpec as i32;
-            if nmlv.dwItemType != windows::Win32::UI::Controls::LVCDI_ITEM
-                || is_row_selected(lv, row)
-            {
-                return LRESULT(CDRF_DODEFAULT as isize);
-            }
-            if let Some((state, path)) = path_for_row_with_state(listview_id, row) {
-                if let Some((text, fill)) = pick_app_row_color(&path, state)
-                    .and_then(|c| super::theme::row_colors(lv, c))
-                {
-                    nmlv.clrText = text;
-                    nmlv.clrTextBk = fill;
-                    return LRESULT(CDRF_NEWFONT as isize);
-                }
-            }
-            LRESULT(CDRF_DODEFAULT as isize)
+/// The notification supplies this list's own item stamp. Never resolve a
+/// synthetic group through another window or treat its root as a program.
+fn on_apps_custom_draw(hwnd: HWND, lparam: LPARAM, listview_id: i32) -> LRESULT {
+    use windows::Win32::UI::Controls::{CDDS_ITEMPOSTPAINT, CDRF_NOTIFYPOSTPAINT, LVCDI_ITEM};
+    let draw = unsafe { &mut *(lparam.0 as *mut NMLVCUSTOMDRAW) };
+    let default = LRESULT(CDRF_DODEFAULT as isize);
+    let stage = draw.nmcd.dwDrawStage;
+    if stage == CDDS_PREPAINT { return LRESULT(CDRF_NOTIFYITEMDRAW as isize); }
+    if draw.dwItemType != LVCDI_ITEM { return default; }
+    let Some(state) = (unsafe { state_ref(hwnd) }) else { return default };
+    let lv = draw.nmcd.hdr.hwndFrom;
+    if lv != apps_listview_hwnd(state, listview_id) { return default; }
+    let stamp = draw.nmcd.lItemlParam.0;
+    if listview_id == IDC_APPS_PROFILE && stamp < 0 {
+        let mixed = state.families.try_borrow()
+            .is_ok_and(|groups| groups.get((!stamp) as usize).is_some_and(families::Family::mixed));
+        if !mixed { return default; }
+        if stage == CDDS_ITEMPREPAINT {
+            return LRESULT(CDRF_NOTIFYPOSTPAINT as isize);
         }
-        _ => LRESULT(CDRF_DODEFAULT as isize),
+        if stage == CDDS_ITEMPOSTPAINT {
+            families::paint_mixed(draw);
+        }
+        return default;
     }
-}
-
-/// Like `path_for_row` but also returns the resolved `&WndState`
-/// so the colorizer can read `connected_paths` / `signed_cache`
-/// without re-walking the EnumWindows lookup. Same lookup,
-/// different return shape.
-fn path_for_row_with_state(
-    listview_id: i32,
-    row: i32,
-) -> Option<(&'static WndState, std::path::PathBuf)> {
-    use windows::Win32::UI::WindowsAndMessaging::GetParent;
-    let lv = match listview_id {
-        x if x == IDC_APPS_PROFILE => find_listview(0)?,
-        x if x == IDC_APPS_SERVICE => find_listview(1)?,
-        x if x == IDC_APPS_UWP => find_listview(2)?,
-        _ => return None,
-    };
-    if lv.0 == 0 {
-        return None;
+    if stage != CDDS_ITEMPREPAINT || is_row_selected(lv, draw.nmcd.dwItemSpec as i32) {
+        return default;
     }
-    let parent = unsafe { GetParent(lv) };
-    if parent.0 == 0 {
-        return None;
-    }
-    let state = unsafe { state_ref(parent) }?;
-    let source_idx = listview_item_param(lv, row)? as usize;
     let path = match listview_id {
-        x if x == IDC_APPS_PROFILE => state
-            .app
-            .profile
-            .borrow()
-            .apps
-            .get(source_idx)
-            .map(|a| a.path.clone())?,
-        x if x == IDC_APPS_SERVICE => state.services.borrow().get(source_idx).and_then(|s| {
-            if s.image_path.as_os_str().is_empty() {
-                None
-            } else {
-                Some(s.image_path.clone())
-            }
-        })?,
-        _ => return None,
-    };
-    Some((state, path))
-}
-
-/// Resolve `(listview_id, row)` to the underlying File-shaped
-/// path via the same source-vec lookup the right-click handler
-/// uses. Returns `None` for rows that don't have a matching
-/// path (UWP, services without an image_path, etc.).
-#[allow(dead_code)]
-fn path_for_row(listview_id: i32, row: i32) -> Option<std::path::PathBuf> {
-    // Re-grab `state` here — we don't have hwnd in this helper's
-    // closure scope; the wndproc-thread guarantee plus
-    // `state_ref(hwnd)` reassures the borrow checker via the
-    // unsafe cast convention used throughout.
-    //
-    // Actually we DO have hwnd via `current focus`. Cleaner is
-    // to grab state via the listview's GetParent — but the
-    // active-tab listview's parent is always the main hwnd, so
-    // we walk that.
-    use windows::Win32::UI::WindowsAndMessaging::GetParent;
-    let lv = match listview_id {
-        x if x == IDC_APPS_PROFILE => find_listview(0)?,
-        x if x == IDC_APPS_SERVICE => find_listview(1)?,
-        x if x == IDC_APPS_UWP => find_listview(2)?,
-        _ => return None,
-    };
-    if lv.0 == 0 {
-        return None;
-    }
-    let parent = unsafe { GetParent(lv) };
-    if parent.0 == 0 {
-        return None;
-    }
-    let state = unsafe { state_ref(parent) }?;
-    let source_idx = listview_item_param(lv, row)? as usize;
-    match listview_id {
-        x if x == IDC_APPS_PROFILE => state
-            .app
-            .profile
-            .borrow()
-            .apps
-            .get(source_idx)
-            .map(|a| a.path.clone()),
-        x if x == IDC_APPS_SERVICE => state.services.borrow().get(source_idx).and_then(|s| {
-            if s.image_path.as_os_str().is_empty() {
-                None
-            } else {
-                Some(s.image_path.clone())
-            }
-        }),
+        IDC_APPS_PROFILE => state.app.profile.try_borrow().ok()
+            .and_then(|profile| profile.apps.get(stamp as usize).map(|app| app.path.clone())),
+        IDC_APPS_SERVICE => state.services.try_borrow().ok()
+            .and_then(|services| services.get(stamp as usize).map(|service| service.image_path.clone())),
         _ => None,
-    }
-}
-
-/// Find the Nth listview by walking enumerated child windows
-/// for the class name `SysListView32`. We can't get to
-/// `WndState` here without hwnd, but each tab's listview is the
-/// Nth-of-its-class child of the main window. Used only by
-/// `path_for_row` which doesn't carry an hwnd through.
-///
-/// Implementation cheat: walk every visible top-level window
-/// looking for the amwall main class — there's only ever one.
-fn find_listview(slot: usize) -> Option<HWND> {
-    use std::cell::Cell;
-    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW};
-
-    thread_local! {
-        static FOUND: Cell<HWND> = const { Cell::new(HWND(0)) };
-    }
-    FOUND.with(|f| f.set(HWND(0)));
-    unsafe extern "system" fn cb(hwnd: HWND, _lp: LPARAM) -> windows::Win32::Foundation::BOOL {
-        let mut buf = [0u16; 64];
-        let n = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
-        let s = String::from_utf16_lossy(&buf[..n]);
-        if s == "AskWallMainWindow" {
-            FOUND.with(|f| f.set(hwnd));
-            return windows::Win32::Foundation::FALSE;
-        }
-        windows::Win32::Foundation::TRUE
-    }
-    unsafe {
-        let _ = EnumWindows(Some(cb), LPARAM(0));
-    }
-    let main = FOUND.with(|f| f.get());
-    if main.0 == 0 {
-        return None;
-    }
-    let state = unsafe { state_ref(main) }?;
-    Some(state.listviews[slot].get())
+    };
+    let Some(path) = path.filter(|p| !p.as_os_str().is_empty()) else { return default };
+    let Some((text, fill)) = pick_app_row_color(&path, state)
+        .and_then(|color| super::theme::row_colors(lv, color)) else { return default };
+    draw.clrText = text;
+    draw.clrTextBk = fill;
+    LRESULT(CDRF_NEWFONT as isize)
 }
 
 /// Pick a row color following upstream's `_app_getappcolor` priority
@@ -4563,163 +4591,7 @@ fn path_signer_cached(state: &WndState, path: &std::path::Path) -> Option<String
     }
 }
 
-/// Result of `verify_signature`. Carries both the trust verdict
-/// (chain valid?) and, when use_certificates is on AND the chain
-/// is valid, the leaf certificate's "simple display name" — what
-/// upstream simplewall surfaces in the Apps Properties dialog
-/// and the Connections tab. Mirrors upstream's pair of
-/// IsCertificatesEnabled-gated outputs at helper.c:1875+1931.
-#[derive(Debug, Clone, Default)]
-pub struct SignedInfo {
-    pub signed: bool,
-    pub signer: Option<String>,
-}
-
-/// `WinVerifyTrust(WINTRUST_ACTION_GENERIC_VERIFY_V2)` returning
-/// `0` means the binary's signature chain is valid. Anything else
-/// (TRUST_E_NOSIGNATURE, TRUST_E_PROVIDER_UNKNOWN, etc.) means we
-/// treat it as unsigned. This asynchronous display-only lookup uses
-/// WTD_REVOKE_NONE, like upstream's display/cache path (helper.c:851).
-/// Its result never grants network permission.
-///
-/// When `extract_signer` is true (settings.use_certificates), the
-/// state-data emitted by VERIFY is walked via
-/// `WTHelperProvDataFromStateData` -> `WTHelperGetProvSignerFromChain`
-/// -> `WTHelperGetProvCertFromChain` -> `CertGetNameStringW`
-/// (`CERT_NAME_SIMPLE_DISPLAY_TYPE`) to pull the leaf cert's
-/// display name (typically the publisher org, e.g. "Microsoft
-/// Corporation" or "GitHub, Inc."). When false, signer is None
-/// even for signed binaries.
-fn verify_signature(path: &std::path::Path, extract_signer: bool) -> SignedInfo {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::Security::Cryptography::{
-        CERT_NAME_SIMPLE_DISPLAY_TYPE, CertGetNameStringW,
-    };
-    use windows::Win32::Security::WinTrust::{
-        WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL,
-        WTD_CHOICE_FILE, WTD_REVOKE_NONE,
-        WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE, WTHelperGetProvCertFromChain,
-        WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
-    };
-    use windows::core::{GUID, PCWSTR};
-
-    // WinVerifyTrust opens the file by name, so it needs the resolved
-    // path — a stored `%ProgramFiles%\…` string would simply fail to
-    // open and every imported app would read as unsigned (issue #12).
-    // Callers still key the cache on the *stored* path, which is what
-    // the listview rows carry.
-    let resolved = crate::profile::App::resolve(path);
-    let wpath: Vec<u16> = resolved
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let mut file_info = WINTRUST_FILE_INFO {
-        cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
-        pcwszFilePath: PCWSTR(wpath.as_ptr()),
-        ..unsafe { std::mem::zeroed() }
-    };
-    let mut data: WINTRUST_DATA = unsafe { std::mem::zeroed() };
-    data.cbStruct = std::mem::size_of::<WINTRUST_DATA>() as u32;
-    data.dwUIChoice = WTD_UI_NONE;
-    data.fdwRevocationChecks = WTD_REVOKE_NONE;
-    data.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
-    data.dwUnionChoice = WTD_CHOICE_FILE;
-    data.dwStateAction = WTD_STATEACTION_VERIFY;
-    data.Anonymous = WINTRUST_DATA_0 {
-        pFile: &mut file_info,
-    };
-
-    // GUID for WINTRUST_ACTION_GENERIC_VERIFY_V2 — the standard
-    // file-signature action.
-    let action = GUID::from_u128(0x00aac56b_cd44_11d0_8cc2_00c04fc295ee);
-
-    let result = unsafe {
-        WinVerifyTrust(
-            HWND::default(),
-            &action as *const _ as *mut _,
-            &mut data as *mut _ as *mut std::ffi::c_void,
-        )
-    };
-    let signed = result == 0;
-
-    // Pull the signer's display name out of the state data while
-    // it's still valid (between VERIFY and CLOSE). Only worth the
-    // walk when the chain verified AND the user opted into
-    // certificate extraction.
-    let signer = if signed && extract_signer {
-        let prov_data = unsafe { WTHelperProvDataFromStateData(data.hWVTStateData) };
-        if prov_data.is_null() {
-            None
-        } else {
-            let signer_ptr = unsafe { WTHelperGetProvSignerFromChain(prov_data, 0, false, 0) };
-            if signer_ptr.is_null() {
-                None
-            } else {
-                let cert_ptr = unsafe { WTHelperGetProvCertFromChain(signer_ptr, 0) };
-                if cert_ptr.is_null() {
-                    None
-                } else {
-                    let cert_context = unsafe { (*cert_ptr).pCert };
-                    if cert_context.is_null() {
-                        None
-                    } else {
-                        // Probe for required size, then read.
-                        let needed = unsafe {
-                            CertGetNameStringW(
-                                cert_context,
-                                CERT_NAME_SIMPLE_DISPLAY_TYPE,
-                                0,
-                                None,
-                                None,
-                            )
-                        };
-                        if needed <= 1 {
-                            None
-                        } else {
-                            let mut buf = vec![0u16; needed as usize];
-                            let written = unsafe {
-                                CertGetNameStringW(
-                                    cert_context,
-                                    CERT_NAME_SIMPLE_DISPLAY_TYPE,
-                                    0,
-                                    None,
-                                    Some(&mut buf),
-                                )
-                            };
-                            if written <= 1 {
-                                None
-                            } else {
-                                // Strip trailing NUL the API includes
-                                // in the count.
-                                let len = written as usize - 1;
-                                Some(String::from_utf16_lossy(&buf[..len]))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    } else {
-        None
-    };
-
-    // Always close the trust state to release the cached
-    // signature data WinVerifyTrust holds onto. MUST happen
-    // after the WTHelper* walk above — `prov_data` is the same
-    // backing storage Win32 reclaims on STATEACTION_CLOSE.
-    data.dwStateAction = WTD_STATEACTION_CLOSE;
-    unsafe {
-        WinVerifyTrust(
-            HWND::default(),
-            &action as *const _ as *mut _,
-            &mut data as *mut _ as *mut std::ffi::c_void,
-        );
-    }
-
-    SignedInfo { signed, signer }
-}
+use super::trusted_update::{SignedInfo, verify_signature};
 
 /// WSL "Pico" process detection. Path-only classification can't
 /// distinguish Pico from regular processes (every Pico instance
@@ -4792,6 +4664,8 @@ impl AccessSelection {
             timestamp: now,
             timer: expiry,
             hash: None,
+            update_identity: None,
+            review_change: false,
             comment: None,
         }));
     }
@@ -4817,6 +4691,10 @@ fn on_listview_checkbox_toggle(hwnd: HWND, listview_id: i32, row: i32, new_enabl
     let app_path = if matches!(listview_id, IDC_APPS_PROFILE | IDC_APPS_SERVICE | IDC_APPS_UWP) {
         let lv = apps_listview_hwnd(state, listview_id);
         let Some(source) = listview_item_param(lv, row) else { return; };
+        if listview_id == IDC_APPS_PROFILE && source < 0 {
+            families::check(hwnd, state, row, new_enabled);
+            return;
+        }
         let target = {
             let Ok(profile) = state.app.profile.try_borrow() else { return; };
             let Ok(services) = state.services.try_borrow() else { return; };
@@ -4862,6 +4740,8 @@ fn on_listview_checkbox_toggle(hwnd: HWND, listview_id: i32, row: i32, new_enabl
                         timestamp: crate::decisions::now(),
                         timer: 0,
                         hash: None,
+                        update_identity: None,
+                        review_change: false,
                         comment: None,
                     });
                     profile_dirty = true;
@@ -4901,6 +4781,9 @@ fn on_listview_checkbox_toggle(hwnd: HWND, listview_id: i32, row: i32, new_enabl
         _ => {}
     }
 
+    if profile_dirty && repopulate_apps_id.is_some() {
+        capture_decision_baselines(state);
+    }
     let saved = profile_dirty && save_profile_to_disk(state);
     if profile_dirty && !saved {
         state.app.profile.replace(previous);
@@ -4985,10 +4868,11 @@ fn sort_connections(conns: &mut [super::connections::Connection], sort: NetworkS
             4 => a.remote.ip.cmp(&b.remote.ip),
             6 => a.remote.port.cmp(&b.remote.port),
             7 => a.protocol.label().cmp(b.protocol.label()),
-            8 => a.state.cmp(b.state),
-            9 => a.download_speed.cmp(&b.download_speed),
-            10 => a.upload_speed.cmp(&b.upload_speed),
-            11 => a.total_bytes.cmp(&b.total_bytes),
+            8 => a.direction.cmp(&b.direction),
+            9 => a.state.cmp(b.state),
+            10 => a.download_speed.cmp(&b.download_speed),
+            11 => a.upload_speed.cmp(&b.upload_speed),
+            12 => a.total_bytes.cmp(&b.total_bytes),
             _ => Ordering::Equal,
         };
         if sort.ascending { ord } else { ord.reverse() }
@@ -5056,7 +4940,9 @@ fn on_apps_delete_selected(hwnd: HWND, listview_id: i32) {
             break;
         }
         if let Some(p) = listview_item_param(lv, next) {
-            source_indices.push(p as usize);
+            if p >= 0 {
+                source_indices.push(p as usize);
+            }
         }
     }
     if source_indices.is_empty() {
@@ -5179,10 +5065,10 @@ fn confirm_bulk_delete(hwnd: HWND, count: usize) -> bool {
 }
 
 /// Apply one menu command to the identities shown when the menu opened.
-fn on_context_access(
+fn apply_access(
     hwnd: HWND,
     state: &WndState,
-    target: &super::apps_context_menu::ContextTarget,
+    display_name: &str,
     selection: &AccessSelection,
     command: u16,
 ) {
@@ -5196,8 +5082,7 @@ fn on_context_access(
     };
     let affected = selection.paths.len();
     let enable = command != IDM_BLOCK;
-    if !selection.paths.contains(&target.binary_path)
-        || (duration != 0 && affected != 1)
+    if (duration != 0 && affected != 1)
         || !selection.approve(&state.app.profile, enable, |items| confirm_access(hwnd, items))
     {
         return;
@@ -5218,9 +5103,9 @@ fn on_context_access(
     if !reinstall_filters_if_active(hwnd, state) { return; }
 
     let msg = match (enable, affected) {
-        (true, 1) if duration != 0 => t!("status.timed_allow", name = &target.display_name),
-        (true, 1) => t!("status.allowed_count", name = &target.display_name),
-        (false, 1) => t!("message.blocked_notification", app = &target.display_name),
+        (true, 1) if duration != 0 => t!("status.timed_allow", name = display_name),
+        (true, 1) => t!("status.allowed_count", name = display_name),
+        (false, 1) => t!("message.blocked_notification", app = display_name),
         (true, _) => t!("status.selection_allowed", count = affected),
         (false, _) => t!("status.selection_blocked", count = affected),
     };
@@ -5918,6 +5803,7 @@ fn on_enable_filters(hwnd: HWND) {
             }
         };
         mark_policy_pending(hwnd, state, false);
+        track_proxy_settings(hwnd, state, None);
         state.amwall_filter_ids.borrow_mut().clear();
         *state.categorized_filter_ids.borrow_mut() = crate::install::CategorizedFilterIds::default();
         let probe = engine.enumerate_filter_ids_for_provider(&crate::install::PROVIDER_KEY);
@@ -5983,10 +5869,58 @@ fn warn_filter_update_failed(hwnd: HWND, state: &WndState) {
     show_filter_error(hwnd, state, &t!("status.install_failed"), &t!("message.filter_update_failed"));
 }
 
+fn track_proxy_settings(
+    hwnd: HWND, state: &WndState, targets: Option<crate::install::proxy::Endpoints>,
+) {
+    // Some clients change WinINet settings without a WM_SETTINGCHANGE.
+    // A timer remains active in the tray independently of list refreshes.
+    unsafe {
+        if targets.is_some() {
+            SetTimer(hwnd, TIMER_PROXY_CHECK, PROXY_CHECK_MS, None);
+        } else {
+            let _ = KillTimer(hwnd, TIMER_PROXY_CHECK);
+        }
+    }
+    *state.local_proxies.borrow_mut() = targets;
+}
+
+fn proxy_settings_changed(
+    state: &WndState,
+    read: impl FnOnce() -> std::io::Result<crate::install::proxy::Endpoints>,
+) -> std::io::Result<bool> {
+    if !state.filters_active() || state.policy_pending.get() || state.local_proxies.borrow().is_none() {
+        return Ok(false);
+    }
+    let current = read()?;
+    Ok(state.local_proxies.borrow().as_ref() != Some(&current))
+}
+
+fn check_proxy_settings(hwnd: HWND, state: &WndState) {
+    if state.local_proxies.borrow().is_none() { return; }
+    unsafe { SetTimer(hwnd, TIMER_PROXY_CHECK, PROXY_CHECK_MS, None); }
+    // Modal dialogs can pump timers in the middle of a user command.
+    if state.app.profile.try_borrow_mut().is_err() || state.app.settings.try_borrow_mut().is_err() {
+        return;
+    }
+    match proxy_settings_changed(state, crate::install::proxy::current) {
+        Ok(false) => return,
+        Ok(true) => {}
+        Err(error) => {
+            eprintln!("AskWall: cannot read proxy settings: {error}");
+            mark_policy_pending(hwnd, state, true);
+            return;
+        }
+    }
+    // Defer another refresh while handling an install error. The normal
+    // policy retry keeps the old snapshot until a transaction succeeds.
+    state.policy_pending.set(true);
+    reinstall_filters_if_active(hwnd, state);
+}
+
 /// All GUI installs use one transaction. Publish IDs only after the commit
 /// so a failed rebuild leaves both the previous policy and its caches intact.
 fn apply_current_policy(hwnd: HWND, state: &WndState, engine: &crate::wfp::WfpEngine) -> bool {
-    ensure_enabled_hash_baselines(state);
+    if capture_decision_baselines(state) { save_profile_to_disk(state); }
     let result = {
         let (blocklist, global_rules) = state.app.settings.borrow().policy();
         crate::install::install_with_internal(
@@ -6012,6 +5946,7 @@ fn apply_current_policy(hwnd: HWND, state: &WndState, engine: &crate::wfp::WfpEn
 
     *state.amwall_filter_ids.borrow_mut() = report.filter_ids.all().collect();
     *state.categorized_filter_ids.borrow_mut() = report.filter_ids;
+    track_proxy_settings(hwnd, state, report.local_proxies);
     if !state.filters_active() {
         publish_protection(hwnd, state, Some(true));
     }
@@ -6393,9 +6328,12 @@ fn on_add_app(hwnd: HWND) {
         timestamp: now,
         timer: 0,
         hash: None,
+        update_identity: None,
+        review_change: false,
         comment: None,
     };
     state.app.profile.borrow_mut().apps.push(new_app);
+    capture_decision_baselines(state);
     if !save_profile_to_disk(state) { state.app.profile.borrow_mut().apps.pop(); return; }
     if !reinstall_filters_if_active(hwnd, state) { populate_apps_tab(state); return; }
     populate_apps_tab(state);
@@ -6468,7 +6406,7 @@ fn on_open_settings(hwnd: HWND) {
         }
     }
     if updated.use_hashes && !snapshot.use_hashes {
-        check_hash_drift(hwnd, state);
+        check_hash_drift(hwnd, state, true);
     }
 
     if language_changed {
@@ -6666,6 +6604,7 @@ fn save_profile_to_disk(state: &WndState) -> bool {
 
 /// A rejected write must not turn into a silent policy change at the next auto-save.
 fn save_app_choices(state: &WndState, previous: Vec<crate::profile::App>) -> bool {
+    capture_decision_baselines(state);
     if save_profile_to_disk(state) {
         return true;
     }
@@ -6673,19 +6612,13 @@ fn save_app_choices(state: &WndState, previous: Vec<crate::profile::App>) -> boo
     false
 }
 
-/// Capture only missing baselines before installing enabled apps. Existing
-/// baselines are never refreshed here; the drift-enforcement pass owns them.
-fn ensure_enabled_hash_baselines(state: &WndState) {
-    if !state.app.settings.borrow().use_hashes {
-        return;
-    }
-    let changed = super::hash_baseline::capture_missing(
+/// Record a choice even when protection is off. Only drift checks may
+/// change an existing baseline.
+fn capture_decision_baselines(state: &WndState) -> bool {
+    state.app.settings.borrow().use_hashes && super::hash_baseline::capture_missing(
         &mut state.app.profile.borrow_mut().apps,
         crate::hash::sha256_file,
-    );
-    if changed {
-        save_profile_to_disk(state);
-    }
+    )
 }
 
 /// Verdict for a File-app's stored hash vs the current on-disk binary.
@@ -6709,58 +6642,43 @@ fn hash_drift_verdict(stored: Option<&str>, current: &str) -> HashVerdict {
     }
 }
 
-/// Periodic (and one-shot at launch) `use_hashes` drift enforcement:
-/// an enabled File app whose binary changed on disk is disabled and its
-/// stored hash refreshed, then filters are rebuilt so the tampered
-/// binary loses its WFP permit. Mirrors upstream's INFO_DISABLE on
-/// drift (helper.c:1745-1778 -> profile.c:262-277). No-op when
-/// `use_hashes` is off. Same mutate -> save -> repopulate -> repaint ->
-/// reinstall shape as `expire_timed_apps`. Security audit finding F.1.
-fn check_hash_drift(hwnd: HWND, state: &WndState) {
+/// Revoke a changed permit unless the same verified program was upgraded in place.
+fn review_baselines(profile: &mut crate::profile::Profile, complete_identities: bool) -> (bool, Vec<String>) {
     use crate::profile::AppKind;
-
-    if !state.app.settings.borrow().use_hashes {
-        return;
-    }
-    let mut disabled: Vec<String> = Vec::new();
+    let mut disabled = Vec::new();
     let mut changed = false;
-    {
-        let mut profile = state.app.profile.borrow_mut();
-        for app in profile.apps.iter_mut() {
-            if app.kind() != AppKind::File {
-                continue;
+    for app in profile.apps.iter_mut() {
+        if app.kind() != AppKind::File {
+            continue;
+        }
+        let Some(current) = crate::hash::sha256_file(&app.resolved_path()) else {
+            // Unreadable (perhaps uninstalled) — leave it alone;
+            // don't treat a missing file as drift.
+            continue;
+        };
+        let verdict = hash_drift_verdict(app.hash.as_deref(), &current);
+        if verdict == HashVerdict::Match {
+            // Do not retry signature checks for unchanged unsigned files on every timer tick.
+            if complete_identities {
+                changed |= super::hash_baseline::verify_missing_identity(app, super::trusted_update::inspect);
             }
-            let Some(current) = crate::hash::sha256_file(&app.resolved_path()) else {
-                // Unreadable (perhaps uninstalled) — leave it alone;
-                // don't treat a missing file as drift.
-                continue;
-            };
-            match hash_drift_verdict(app.hash.as_deref(), &current) {
-                HashVerdict::Store => {
-                    app.hash = Some(current);
-                    changed = true;
-                }
-                HashVerdict::Match => {}
-                HashVerdict::Drift => {
-                    // Refresh the baseline to the new binary and, if the
-                    // app was enabled, disable it so the reinstall below
-                    // tears down its now-stale permit.
-                    let name = app
-                        .path
-                        .file_name()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| app.path.display().to_string());
-                    app.hash = Some(current);
-                    changed = true;
-                    if app.is_enabled {
-                        app.is_enabled = false;
-                        app.prompt_shown = false;
-                        disabled.push(name);
-                    }
-                }
-            }
+            continue;
+        }
+        changed = true;
+        let identity = (app.is_enabled || app.explicit_block).then(||
+            super::trusted_update::inspect(&app.resolved_path(), &current)
+        ).flatten();
+        if super::hash_baseline::record(app, current, identity, verdict == HashVerdict::Drift) {
+            disabled.push(app.path.file_name().unwrap_or(app.path.as_os_str())
+                .to_string_lossy().into_owned());
         }
     }
+    (changed, disabled)
+}
+
+fn check_hash_drift(hwnd: HWND, state: &WndState, complete_identities: bool) {
+    if !state.app.settings.borrow().use_hashes { return; }
+    let (changed, disabled) = review_baselines(&mut state.app.profile.borrow_mut(), complete_identities);
     if changed {
         save_profile_to_disk(state);
     }
@@ -6776,14 +6694,12 @@ fn check_hash_drift(hwnd: HWND, state: &WndState) {
     on_tab_change(hwnd);
     repaint_active_apps_listview(hwnd, state);
     reinstall_filters_if_active(hwnd, state);
-    set_status_text(
-        state.status.get(),
-        0,
-        &format!(
-            "{} app(s) disabled after their binary changed on disk (hash drift).",
-            disabled.len()
-        ),
-    );
+    let message = if disabled.len() == 1 {
+        t!("status.hash_drift_one", name = &disabled[0])
+    } else {
+        t!("status.hash_drift_many", count = disabled.len())
+    };
+    set_status_text(state.status.get(), 0, &message);
 }
 
 fn refresh_profile_views(hwnd: HWND, state: &WndState) {
@@ -6804,13 +6720,14 @@ fn on_import(hwnd: HWND) {
     let Some(state) = (unsafe { state_ref(hwnd) }) else { return };
     let Some(source) = dialogs::open_profile(hwnd) else { return };
     let path = state.app.profile_path.borrow().clone();
-    let candidate = match crate::profile::import_user(&source, &path) {
+    let mut candidate = match crate::profile::import_user(&source, &path) {
         Ok(profile) => profile,
         Err(error) => {
             super::report_profile_error(hwnd, &error, false);
             return;
         }
     };
+    let changed = state.app.settings.borrow().use_hashes && review_baselines(&mut candidate, true).0;
     cancel_all_prompts(state);
     let previous = state.app.profile.replace(candidate);
     if state.filters_active() && !reinstall_filters_if_active(hwnd, state) {
@@ -6820,6 +6737,7 @@ fn on_import(hwnd: HWND) {
         return;
     }
     refresh_profile_views(hwnd, state);
+    if changed && !save_profile_to_disk(state) { return; }
     set_status_text(state.status.get(), 0, &t!("status.imported"));
 }
 
@@ -6885,7 +6803,7 @@ fn on_refresh(hwnd: HWND) {
 fn on_reload_profile(hwnd: HWND) {
     let Some(state) = (unsafe { state_ref(hwnd) }) else { return };
     let path = state.app.profile_path.borrow().clone();
-    let candidate = match crate::profile::load_user(&path) {
+    let mut candidate = match crate::profile::load_user(&path) {
         Ok(profile) => profile,
         Err(error) => {
             eprintln!("AskWall: refresh failed for {}: {error}", path.display());
@@ -6893,6 +6811,7 @@ fn on_reload_profile(hwnd: HWND) {
             return;
         }
     };
+    let changed = state.app.settings.borrow().use_hashes && review_baselines(&mut candidate, true).0;
     cancel_all_prompts(state);
     let previous = state.app.profile.replace(candidate);
     if state.filters_active() && !reinstall_filters_if_active(hwnd, state) {
@@ -6903,6 +6822,7 @@ fn on_reload_profile(hwnd: HWND) {
     inventory::invalidate(state);
     refresh_system_app_caches(state);
     refresh_profile_views(hwnd, state);
+    if changed && !save_profile_to_disk(state) { return; }
     set_status_text(state.status.get(), 0, &t!("status.profile_reloaded"));
 }
 
@@ -8242,14 +8162,17 @@ fn insert_apps_groups(lv: HWND, id: i32) {
         // The two undecided groups keep their relative order at the top.
         headers.sort_by_key(|&(gid, _)| match gid {
             GROUP_APP_ALLOWED => 1,
-            GROUP_APP_TIMER => 2,
-            GROUP_APP_SPECIAL => 3,
-            GROUP_APP_BLOCKED_SILENT => 4,
-            GROUP_APP_SERVICE_POLICY => 5,
+            GROUP_APP_MIXED => 2,
+            GROUP_APP_TIMER => 3,
+            GROUP_APP_SPECIAL => 4,
+            GROUP_APP_BLOCKED_SILENT => 5,
+            GROUP_APP_SERVICE_POLICY => 6,
+            GROUP_APP_MISSING => 7,
             _ => 0,
         });
     }
     for (gid, key) in headers {
+        if id != IDC_APPS_PROFILE && gid >= GROUP_APP_MIXED { continue; }
         let mut wtitle = wide(&t!(key));
         insert(lv, gid, &mut wtitle);
     }
@@ -8270,7 +8193,7 @@ fn insert_rules_groups(lv: HWND) {
 /// suffixes after a populate. Walks `iGroupId` per item — cheap
 /// since the listview is in-memory and small (≤500 rows even on
 /// large machines after refresh).
-fn refresh_apps_group_headers(lv: HWND, active: bool) {
+fn refresh_apps_group_headers(lv: HWND, active: bool) -> i32 {
     use super::listview_groups::{APP_HEADERS, GROUP_APP_SERVICE_POLICY, set_header};
     let apps_page = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgCtrlID(lv) } == IDC_APPS_PROFILE;
     let total = unsafe { SendMessageW(lv, LVM_GETITEMCOUNT, WPARAM(0), LPARAM(0)) }.0 as i32;
@@ -8282,7 +8205,9 @@ fn refresh_apps_group_headers(lv: HWND, active: bool) {
             }
         }
     }
+    let total: i32 = counts.iter().sum();
     for (gid, key) in APP_HEADERS {
+        if !apps_page && gid >= super::listview_groups::GROUP_APP_MIXED { continue; }
         let title = if apps_page && gid == GROUP_APP_SERVICE_POLICY {
             if active { "group.host_policy" } else { "group.saved_host_policy" }
         } else {
@@ -8293,6 +8218,7 @@ fn refresh_apps_group_headers(lv: HWND, active: bool) {
         let mut wtitle = wide(&format!("{base} ({n}/{total})"));
         set_header(lv, gid, &mut wtitle);
     }
+    total
 }
 
 fn app_group_key(gid: i32, key: &'static str, active: bool) -> &'static str {
@@ -8333,7 +8259,7 @@ fn refresh_rules_group_headers(lv: HWND) {
 /// the request mask.
 fn listview_item_group(lv: HWND, idx: i32) -> Option<i32> {
     let mut item = LVITEMW {
-        mask: LVIF_GROUPID,
+        mask: LVIF_GROUPID | windows::Win32::UI::Controls::LVIF_INDENT,
         iItem: idx,
         ..Default::default()
     };
@@ -8345,7 +8271,7 @@ fn listview_item_group(lv: HWND, idx: i32) -> Option<i32> {
             LPARAM(&mut item as *mut _ as isize),
         )
     };
-    if res.0 == 0 {
+    if res.0 == 0 || item.iIndent != 0 {
         None
     } else {
         Some(item.iGroupId)
@@ -8840,7 +8766,9 @@ fn write_rule_subitems(lv: HWND, idx: i32, rule: &crate::profile::Rule) {
 
 fn app_traffic_by_path(
     snapshot: &super::network_snapshot::NetworkSnapshot,
+    proxies: Option<&crate::install::proxy::Endpoints>,
 ) -> std::collections::HashMap<String, AppTraffic> {
+    use super::connections::{FlowDirection, Protocol};
     let mut rollup: std::collections::HashMap<String, AppTraffic> =
         std::collections::HashMap::new();
 
@@ -8864,7 +8792,14 @@ fn app_traffic_by_path(
         let entry = rollup.entry(path.clone()).or_default();
         let local = c.local.ip.to_canonical();
         let peer = c.remote.ip.to_canonical();
-        if local.is_loopback() || peer.is_loopback() || snapshot.interfaces.contains_key(&peer) {
+        if peer.is_loopback() {
+            // Count only the client side. The proxy owns the external traffic.
+            entry.has_local_proxy |= c.protocol == Protocol::Tcp && c.state == "ESTABLISHED"
+                && c.direction == FlowDirection::Outbound && !snapshot.uncertain_paths.contains(path)
+                && proxies.is_some_and(|set| set.contains(&std::net::SocketAddr::new(peer, c.remote.port)));
+            continue;
+        }
+        if local.is_loopback() || snapshot.interfaces.contains_key(&peer) {
             continue;
         }
         let Some(name) = snapshot.interfaces.get(&local) else { continue };
@@ -8876,7 +8811,7 @@ fn app_traffic_by_path(
         if snapshot.app_sample.is_none() || snapshot.uncertain_paths.contains(path) {
             entry.rate.scope = Scope::Incomplete;
         }
-        if entry.rate.scope == Scope::OnDevice {
+        if entry.rate.scope == Scope::OnDevice && !entry.has_local_proxy {
             entry.interfaces.clear();
         }
     }
@@ -8884,7 +8819,9 @@ fn app_traffic_by_path(
 }
 
 fn refresh_app_traffic(state: &WndState) {
-    let rollup = app_traffic_by_path(&state.network_snapshot.borrow());
+    let rollup = app_traffic_by_path(
+        &state.network_snapshot.borrow(), state.local_proxies.borrow().as_ref(),
+    );
     let mut current = state.app_traffic.borrow_mut();
     if *current != rollup {
         *current = rollup;
@@ -8898,7 +8835,11 @@ fn refresh_app_traffic(state: &WndState) {
 fn set_app_traffic_subitems(state: &WndState, lv: HWND, row: i32, path: &std::path::Path) {
     let key = path_match_key(path);
     let at = state.app_traffic.borrow();
-    if let Some(t) = at.get(&key) {
+    display_traffic(lv, row, at.get(&key));
+}
+
+fn display_traffic(lv: HWND, row: i32, sample: Option<&AppTraffic>) {
+    if let Some(t) = sample {
         for (column, speed) in [(3, t.rate.download), (4, t.rate.upload)] {
             let text = t.measured(speed).map(super::connections::format_speed).unwrap_or_default();
             set_subitem(lv, row, column, &text);
@@ -8929,8 +8870,8 @@ fn refresh_apps_traffic_columns(state: &WndState) {
     if matches!(state.apps_sort.get().column, 3..=5) {
         let reordered = {
             let profile = state.app.profile.borrow();
-            let mut rows = app_list_rows(state, &profile, &state.search_text.borrow());
-            sort_app_rows(state, &mut rows, state.app.settings.borrow().show_filenames_only);
+            let (rows, _) = families::layout(state, &profile, &state.search_text.borrow(),
+                state.app.settings.borrow().show_filenames_only);
             rows.len() != count as usize || rows.iter().enumerate().any(|(index, row)| {
                 listview_item_param(lv, index as i32).map(|p| p as usize) != Some(row.source)
             })
@@ -8941,14 +8882,15 @@ fn refresh_apps_traffic_columns(state: &WndState) {
         }
     }
     for row in 0..count {
-        let path = {
+        let Some(stamp) = listview_item_param(lv, row) else { continue };
+        if stamp < 0 {
+            let total = state.families.borrow().get(!stamp as usize).and_then(|g| g.traffic(state));
+            display_traffic(lv, row, total.as_ref());
+        } else {
             let profile = state.app.profile.borrow();
-            listview_item_param(lv, row)
-                .map(|p| p as usize)
-                .and_then(|src| profile.apps.get(src).map(|a| a.path.clone()))
-        };
-        if let Some(path) = path {
-            set_app_traffic_subitems(state, lv, row, &path);
+            if let Some(app) = profile.apps.get(stamp as usize) {
+                set_app_traffic_subitems(state, lv, row, &app.path);
+            }
         }
     }
     autosize_slot_if_visible(state, 0);
@@ -8956,12 +8898,16 @@ fn refresh_apps_traffic_columns(state: &WndState) {
 
 /// Values in this snapshot affect presentation only. Permissions and row
 /// actions always refer back to the source index in the original profile.
+#[derive(Clone)]
 struct AppListRow<'a> {
     source: usize,
     app: &'a crate::profile::App,
     path: String,
     executable: String,
     metadata: super::app_metadata::LocalMetadata,
+    group: i32,
+    child: bool,
+    total: Option<AppTraffic>,
 }
 
 impl AppListRow<'_> {
@@ -8971,6 +8917,7 @@ impl AppListRow<'_> {
 
     fn matches(&self, filter: &str) -> bool {
         filter.is_empty()
+            || self.metadata.family.as_ref().is_some_and(|family| search_match(&family.name, filter))
             || [
                 &self.metadata.name, &self.executable, &self.metadata.publisher, &self.path,
                 &self.metadata.version, &self.metadata.kind,
@@ -9003,29 +8950,15 @@ fn app_list_rows<'a>(
             executable: resolved.file_name().unwrap_or_else(|| resolved.as_os_str())
                 .to_string_lossy().into_owned(),
             metadata,
+            group: 0,
+            child: false,
+            total: None,
         };
         names.entry(row.label(true).to_lowercase()).or_default().push(rows.len());
         rows.push(row);
     }
     for group in names.values().filter(|group| group.len() > 1) {
-        let mut files = std::collections::HashMap::<String, usize>::new();
-        for &i in group {
-            *files.entry(rows[i].executable.to_lowercase()).or_default() += 1;
-        }
-        for &i in group {
-            let row = &mut rows[i];
-            let caption = row.label(true);
-            let suffix = if files[&row.executable.to_lowercase()] > 1 {
-                std::path::Path::new(&row.path).parent()
-                    .map(|p| p.file_name().unwrap_or(p.as_os_str()))
-                    .and_then(|part| part.to_str()).unwrap_or("")
-            } else {
-                &row.executable
-            };
-            if !suffix.is_empty() {
-                row.metadata.name = format!("{caption} · {suffix}");
-            }
-        }
+        families::distinguish_names(&mut rows, group);
     }
     if !filter.is_empty() {
         rows.retain(|row| row.matches(filter) || {
@@ -9057,7 +8990,11 @@ fn sort_app_rows(state: &WndState, rows: &mut [AppListRow<'_>], filenames_only: 
         3..=5 => {
             let traffic = state.app_traffic.borrow();
             order(rows, asc, |r| {
-                let sample = traffic.get(&path_match_key(&r.app.path));
+                let sample = if (r.source as isize) < 0 {
+                    r.total.as_ref()
+                } else {
+                    traffic.get(&path_match_key(&r.app.path))
+                };
                 match (sort.column, sample) {
                     (3, Some(t)) => (t.measured(t.rate.download), String::new()),
                     (4, Some(t)) => (t.measured(t.rate.upload), String::new()),
@@ -9107,28 +9044,13 @@ fn populate_apps_tab(state: &WndState) {
     let filenames_only = state.app.settings.borrow().show_filenames_only;
     let filter = state.search_text.borrow().clone();
 
-    // Apps referenced by a custom (user) rule file under the "Apps with
-    // user rules" (SPECIAL) group. Build the referenced-path set once,
-    // case-insensitively (Windows path semantics). Fable sweep #32.
-    let referenced_by_rule: std::collections::HashSet<String> = profile
-        .custom_rules
-        .iter()
-        .filter_map(|r| r.apps.as_deref())
-        .flat_map(|apps| apps.split('|'))
-        .map(|tok| tok.trim())
-        .filter(|t| !t.is_empty())
-        // Same normalization as the app side, so a rule written with
-        // `%ProgramFiles%\…` still matches an app stored absolutely.
-        .map(|tok| path_match_key(std::path::Path::new(tok)))
-        .collect();
-
-    let mut rows = app_list_rows(state, &profile, &filter);
-    sort_app_rows(state, &mut rows, filenames_only);
+    let (rows, families) = families::layout(state, &profile, &filter, filenames_only);
     let row_count = rows.len() as i32;
     for (idx, row) in rows.into_iter().enumerate() {
         let app = row.app;
-        let orig_idx = row.source;
-        let mut name_buf = wide(row.label(filenames_only));
+        let family = families.get(!row.source);
+        let expanded = family.is_some_and(|g| state.expanded_families.borrow().contains(&g.root));
+        let mut name_buf = wide(&families::caption(&row, filenames_only, family, expanded));
 
         // Per-row iImage index into the system small-icon
         // imagelist that configure_listview attached. `-1` =
@@ -9140,29 +9062,22 @@ fn populate_apps_tab(state: &WndState) {
         if icon_idx >= 0 {
             item_mask |= LVIF_IMAGE;
         }
-        // `lParam` carries the original index in `profile.apps`.
-        // The listview row index isn't a 1:1 map any more (the
-        // AppKind filter and the search filter both skip rows),
-        // so the right-click handler needs `lParam` to round-
-        // trip to the same App that was rendered. Using the
-        // listview row directly read the wrong App's
-        // `is_enabled` and showed inverted Allow/Block check
-        // marks on imported profiles — caught during M9.4
-        // testing.
+        // Child stamps resolve to real profile slots. Parents use the separate
+        // negative stamp space, so per-file commands cannot target a directory.
+        item_mask |= windows::Win32::UI::Controls::LVIF_INDENT;
         let item = LVITEMW {
             mask: item_mask,
             iItem: idx as i32,
             iSubItem: 0,
             pszText: PWSTR(name_buf.as_mut_ptr()),
-            iGroupId: super::listview_groups::app_group_id_with(
-                app,
-                referenced_by_rule.contains(&path_match_key(&app.path)),
-            ),
+            iGroupId: row.group,
+            iIndent: i32::from(row.child),
             iImage: icon_idx.max(0),
-            lParam: LPARAM(orig_idx as isize),
+            lParam: LPARAM(row.source as isize),
             ..Default::default()
         };
-        insert_checkbox_row(state, lv, &item, app.is_enabled);
+        let checked = family.map_or(app.is_enabled, |g| g.allowed == g.paths.len());
+        insert_checkbox_row(state, lv, &item, checked);
 
         let added = if app.timestamp > 0 {
             format_timestamp_local(app.timestamp)
@@ -9178,12 +9093,15 @@ fn populate_apps_tab(state: &WndState) {
         ] {
             set_new_subitem(lv, idx as i32, column, value);
         }
-        // Columns 3-5: live download / upload speed + interface, from
-        // the most recent traffic sample (blank if not connected).
-        set_app_traffic_subitems(state, lv, idx as i32, &app.path);
+        if family.is_some() {
+            display_traffic(lv, idx as i32, row.total.as_ref());
+        } else {
+            set_app_traffic_subitems(state, lv, idx as i32, &app.path);
+        }
     }
+    *state.families.borrow_mut() = families;
     drop(profile);
-    refresh_apps_group_headers(lv, state.filters_active());
+    state.apps_top_level.set(refresh_apps_group_headers(lv, state.filters_active()));
     end_listview_refill(lv, saved, row_count);
     state.app_traffic_dirty.set(false);
     rows_populated(state, 0);
@@ -9459,11 +9377,11 @@ fn format_timestamp_local(unix_ts: i64) -> String {
 }
 
 /// Populate the Connections tab (`IDC_NETWORK`) from the latest
-/// complete background snapshot. Each row covers the 12 columns set up
+/// complete background snapshot. Each row covers the 13 columns set up
 /// in `configure_listview` for IDC_NETWORK:
 ///   Name | Address(Source) | Host(Source) | Port(Source) |
 ///   Address(Destination) | Host(Destination) | Port(Destination) |
-///   Protocol | State | ↓ Speed | ↑ Speed | Total
+///   Protocol | Direction | State | ↓ Speed | ↑ Speed | Total
 /// Cached DNS results and the latest ESTATS/ETW sample fill dynamic
 /// columns. Repainting never walks IP Helper tables.
 fn populate_connections_tab(state: &WndState) {
@@ -9553,8 +9471,25 @@ fn populate_connections_tab(state: &WndState) {
             }
         }
         let old = same_rows.then(|| &previous[src_idx]);
+        if old.map(|p| p.direction) != Some(c.direction) {
+            use super::connections::FlowDirection;
+            let text = match c.direction {
+                FlowDirection::Unknown => std::borrow::Cow::Borrowed("—"),
+                FlowDirection::Outbound => t!("direction.outbound"),
+                FlowDirection::Inbound => t!("direction.inbound"),
+                FlowDirection::Sent => t!("column.sent"),
+                FlowDirection::Received => t!("column.received"),
+                FlowDirection::Both => t!("column.both"),
+            };
+            write_subitem(lv, row, 8, &text);
+            changed = true;
+        }
         if old.map(|p| p.state) != Some(c.state) {
-            write_subitem(lv, row, 8, c.state);
+            if c.state == "RECENT" {
+                write_subitem(lv, row, 9, &t!("column.recent"));
+            } else {
+                write_subitem(lv, row, 9, c.state);
+            }
             // A status cell update alone may leave other cells tinted.
             if same_rows {
                 repaint.get_or_insert((row, row)).1 = row;
@@ -9576,9 +9511,9 @@ fn populate_connections_tab(state: &WndState) {
             };
             for (index, text) in values.iter().enumerate() {
                 if same_rows {
-                    changed |= update_subitem(lv, row, 9 + index as i32, text);
+                    changed |= update_subitem(lv, row, 10 + index as i32, text);
                 } else {
-                    set_new_subitem(lv, row, 9 + index as i32, text);
+                    set_new_subitem(lv, row, 10 + index as i32, text);
                 }
             }
         }
@@ -10581,6 +10516,7 @@ mod tests {
                 port: 443,
             },
             protocol: Protocol::Tcp,
+            direction: Default::default(),
             state: "ESTABLISHED",
             download_speed: down,
             upload_speed: up,
@@ -10611,12 +10547,12 @@ mod tests {
             ["a", "b", "c"]
         );
 
-        // Download speed (col 9), first click = descending -> b(300) c(200) a(100).
+        // Download speed (col 10), first click = descending -> b(300) c(200) a(100).
         let mut v = base.clone();
         sort_connections(
             &mut v,
             NetworkSortState {
-                column: 9,
+                column: 10,
                 ascending: false,
             },
         );
@@ -10630,7 +10566,7 @@ mod tests {
         sort_connections(
             &mut v,
             NetworkSortState {
-                column: 9,
+                column: 10,
                 ascending: true,
             },
         );
@@ -10639,12 +10575,12 @@ mod tests {
             [100, 200, 300]
         );
 
-        // Total (col 11) descending is numeric, not lexicographic (1000 > 700 > 50).
+        // Total (col 12) descending is numeric, not lexicographic (1000 > 700 > 50).
         let mut v = base.clone();
         sort_connections(
             &mut v,
             NetworkSortState {
-                column: 11,
+                column: 12,
                 ascending: false,
             },
         );
@@ -10666,6 +10602,29 @@ mod tests {
             v.iter().map(|c| c.local.port).collect::<Vec<_>>(),
             [10, 20, 30]
         );
+    }
+
+    #[test]
+    fn changed_system_host_without_prior_identity_requires_review_in_place() {
+        let mut profile = crate::profile::parse_str(
+            r#"<root type="3" version="5"><apps><item path="host.exe" is_enabled="true"/></apps></root>"#,
+        ).unwrap();
+        let host = crate::paths::system_windows_dir().unwrap().join(r"System32\svchost.exe");
+        profile.apps[0].path = host.clone();
+        profile.apps[0].hash = Some(crate::hash::sha256_file(&host).unwrap());
+        assert_eq!(review_baselines(&mut profile, true), (false, Vec::new()));
+        assert!(profile.apps[0].update_identity.is_none());
+
+        profile.apps[0].hash = Some("0".repeat(64));
+        let (changed, disabled) = review_baselines(&mut profile, false);
+        assert!(changed);
+        assert_eq!(disabled, ["svchost.exe"]);
+        assert_eq!(profile.apps.len(), 1);
+        assert_eq!(profile.apps[0].path, host);
+        assert!(!profile.apps[0].is_enabled && profile.apps[0].review_change);
+        assert_eq!(review_baselines(&mut profile, false), (false, Vec::new()));
+        assert_eq!(app_index(&profile.apps, &host), Some(0));
+        assert_eq!(app_index(&profile.apps, &std::path::PathBuf::from(r"C:\Other\svchost.exe")), None);
     }
 
     #[test]

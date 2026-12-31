@@ -21,6 +21,8 @@ fn prompt_test_state() -> (WndState, crate::profile::App) {
         timestamp: 123,
         timer: 0,
         hash: None,
+        update_identity: None,
+        review_change: false,
         comment: None,
     };
     let mut profile = super::super::empty_profile();
@@ -51,7 +53,8 @@ fn reserve_test_prompt(state: &WndState, app: &crate::profile::App, id: u64) {
             id,
             app: app.clone(),
             parent: HWND::default(),
-            identity_requested: false,
+            queued_at: None,
+            displayed_hash: None,
             sound: false,
             remote: String::new(),
         },
@@ -111,6 +114,67 @@ fn shared_service_host_does_not_widen_a_selection() {
 }
 
 #[test]
+fn proxy_change_detection_requires_a_committed_active_policy() {
+    let (state, _) = prompt_test_state();
+    let a = "127.0.0.1:30100".parse::<std::net::SocketAddr>().unwrap();
+    let b = "[::1]:30101".parse::<std::net::SocketAddr>().unwrap();
+    let no_query = || panic!("inactive, unowned or pending policy");
+    state.protection.set(Some(true));
+    assert!(!proxy_settings_changed(&state, no_query).unwrap());
+    *state.local_proxies.borrow_mut() = Some([a, b].into());
+    assert!(!proxy_settings_changed(&state, || Ok([b, a].into())).unwrap());
+    assert!(proxy_settings_changed(&state, || Err(std::io::Error::other("read failed"))).is_err());
+    assert!(proxy_settings_changed(&state, || Ok([b].into())).unwrap());
+    assert!(proxy_settings_changed(&state, || Ok(Default::default())).unwrap());
+    assert_eq!(*state.local_proxies.borrow(), Some([a, b].into()));
+    state.policy_pending.set(true);
+    assert!(!proxy_settings_changed(&state, no_query).unwrap());
+    state.policy_pending.set(false);
+    for inactive in [None, Some(false)] {
+        state.protection.set(inactive);
+        assert!(!proxy_settings_changed(&state, no_query).unwrap());
+    }
+}
+
+#[test]
+fn local_proxy_uses_the_client_identity_and_first_prompt_only() {
+    use crate::wfp::events::{NetDirection, NetEvent};
+    use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
+    let (state, client) = prompt_test_state();
+    let endpoint = "[::1]:46813".parse::<std::net::SocketAddr>().unwrap();
+    *state.local_proxies.borrow_mut() = Some([endpoint].into());
+    let mut device = [0u16; 1024];
+    assert!(unsafe { QueryDosDeviceW(windows::core::w!("C:"), Some(&mut device)) } > 0);
+    let volume = String::from_utf16(&device[..device.iter().position(|&c| c == 0).unwrap()]).unwrap();
+    let mut event = log_test_event(77);
+    let NetEvent::Drop(ref mut d) = event else { unreachable!() };
+    d.app_path = Some(format!(r"{volume}\amwall-prompt-test.exe"));
+    d.remote_addr = Some(endpoint.ip());
+    d.remote_port = Some(endpoint.port());
+    d.direction = Some(NetDirection::Outbound);
+    let direct = format!("-> {endpoint}");
+    assert_eq!(format_remote(d, None), direct);
+    d.protocol = Some(17);
+    assert_eq!(format_remote(d, state.local_proxies.borrow().as_ref()), direct);
+    d.protocol = Some(6);
+    d.direction = Some(NetDirection::Inbound);
+    assert_eq!(format_remote(d, state.local_proxies.borrow().as_ref()), direct);
+    d.direction = Some(NetDirection::Outbound);
+    let run = || auto_catalog_drops(HWND::default(), &state, &[event.clone(), event.clone()]);
+    let prompt = run();
+    assert_eq!(prompt.len(), 1);
+    assert_eq!(prompt[0].0, client.path);
+    assert!(prompt[0].1.ends_with(" · [::1]:46813"));
+    state.app.profile.borrow_mut().apps[0].prompt_shown = true;
+    assert!(run().is_empty());
+    for allowed in [true, false] {
+        crate::decisions::choose(&mut state.app.profile.borrow_mut().apps[0], allowed);
+        assert!(run().is_empty());
+    }
+    assert_eq!(state.app.profile.borrow().apps.len(), 1);
+}
+
+#[test]
 fn notification_exclusions_do_not_hide_apps_or_discard_a_later_eligible_drop() {
     use crate::wfp::events::NetEvent;
     let (state, _) = prompt_test_state();
@@ -147,6 +211,74 @@ fn notification_exclusions_do_not_hide_apps_or_discard_a_later_eligible_drop() {
     state.app.settings.borrow_mut().exclude_custom = false;
     assert_eq!(run(&[drop(2, "a")]).len(), 1);
     assert_eq!(state.app.profile.borrow().apps.len(), 3);
+}
+
+#[test]
+#[ignore = "Requires a signed local EXE in a version directory supplied in ASKWALL_SAMPLE_EXE"]
+fn discover_verified_upgrade_reuses_one_row_and_preserves_decisions() {
+    use crate::wfp::events::NetEvent;
+    use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
+    let new = std::path::PathBuf::from(std::env::var_os("ASKWALL_SAMPLE_EXE").unwrap());
+    let build = new.parent().unwrap();
+    let directory = build.file_name().unwrap().to_str().unwrap();
+    let previous_build = if directory.starts_with("app-") { "app-1.0.0" }
+        else if directory.contains('-') { "1.0.0.0-0" }
+        else { "1.0.0" };
+    let old = build.parent().unwrap().join(previous_build).join(new.file_name().unwrap());
+    assert!(crate::package_identity::definitely_missing(&old));
+    let hash = crate::hash::sha256_file(&new).unwrap();
+    let current = crate::gui::trusted_update::inspect(&new, &hash).unwrap();
+    let path = new.to_str().unwrap();
+    let drive = wide(&path[..2]);
+    let mut dev = [0u16; 1024];
+    assert!(unsafe { QueryDosDeviceW(PCWSTR(drive.as_ptr()), Some(&mut dev)) } > 0);
+    let volume = String::from_utf16(&dev[..dev.iter().position(|&v| v == 0).unwrap()]).unwrap();
+    let mut event = log_test_event(4);
+    let NetEvent::Drop(ref mut details) = event else { unreachable!() };
+    details.app_path = Some(format!("{volume}{}", &path[2..]));
+    let (state, mut previous) = prompt_test_state();
+    state.protection.set(Some(false));
+    {
+        let mut test_profile = state.app.profile.borrow_mut();
+        test_profile.apps[0] = crate::profile::App {
+            path: new.clone(), is_enabled: true, hash: Some(hash.clone()), ..previous.clone()
+        };
+        assert_eq!(review_baselines(&mut test_profile, false), (false, Vec::new()));
+        assert!(test_profile.apps[0].update_identity.is_none());
+        assert_eq!(review_baselines(&mut test_profile, true), (true, Vec::new()));
+        assert_eq!(test_profile.apps[0].update_identity.as_ref(), Some(&current));
+        assert_eq!(review_baselines(&mut test_profile, true), (false, Vec::new()));
+    }
+    let folder = std::env::temp_dir().join(format!("AskWall-upgrade-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let profile = folder.join("profile.xml");
+    state.app.profile_path.replace(profile.clone());
+    // Only the previous profile and inbound event are synthetic. The new
+    // file is read with the same local WinTrust checks used by the GUI.
+    previous.path = old;
+    previous.comment = Some("original decision".into());
+    previous.hash = Some("a".repeat(64));
+    let mut former = current.clone();
+    former.version -= 1;
+    previous.update_identity = Some(former);
+    for allow in [true, false] {
+        previous.is_enabled = allow;
+        previous.explicit_block = !allow;
+        previous.timer = if allow { crate::decisions::now() + 3600 } else { 0 };
+        state.app.profile.borrow_mut().apps[0] = previous.clone();
+        let prompts = auto_catalog_drops(HWND::default(), &state, std::slice::from_ref(&event));
+        assert!(prompts.is_empty());
+        let expected = crate::profile::App {
+            path: new.clone(), hash: Some(hash.clone()), update_identity: Some(current.clone()),
+            ..previous.clone()
+        };
+        assert_eq!(crate::profile::load_user(&profile).unwrap().apps, [expected]);
+        assert!(auto_catalog_drops(HWND::default(), &state, std::slice::from_ref(&event)).is_empty());
+        assert_eq!(state.app.profile.borrow().apps.len(), 1);
+    }
+    std::fs::remove_file(crate::storage::backup_path(&profile)).unwrap();
+    std::fs::remove_file(profile).unwrap();
+    std::fs::remove_dir(folder).unwrap();
 }
 
 #[test]
@@ -358,7 +490,7 @@ fn profile_save_skips_hashing_and_periodic_baselines_are_persisted() {
         state.app.profile.borrow().apps[0].hash.is_none(),
         "catalog saves must not read executables"
     );
-    check_hash_drift(HWND::default(), &state);
+    check_hash_drift(HWND::default(), &state, false);
     let baseline = crate::hash::sha256_file(&executable).unwrap();
     assert_eq!(
         state.app.profile.borrow().apps[0].hash.as_ref(),
@@ -370,10 +502,53 @@ fn profile_save_skips_hashing_and_periodic_baselines_are_persisted() {
             .contains(&baseline)
     );
     assert!(!state.app.profile.borrow().apps[0].is_enabled);
+    // A queued click must not authorize a replacement that appeared while
+    // the original prompt was visible, even for a single unsigned image.
+    let app = state.app.profile.borrow().apps[0].clone();
+    reserve_test_prompt(&state, &app, 20);
+    state.pending_prompts.borrow_mut().get_mut(&app.path).unwrap().displayed_hash =
+        Some(baseline);
+    state.app.profile.borrow_mut().apps[0].prompt_shown = true;
+    std::fs::write(&executable, b"replaced").unwrap();
+    assert!(take_current_prompt(&state, prompt_token(&app, 20)).is_none());
+    let loaded = crate::profile::load_user(&profile_path).unwrap();
+    assert!(loaded.apps[0].review_change && should_show_connect_prompt(&loaded.apps[0], false));
+    let mut imported = loaded;
+    imported.apps[0].is_enabled = true;
+    imported.apps[0].review_change = false;
+    let (changed, revoked) = review_baselines(&mut imported, true);
+    assert!(changed && !imported.apps[0].is_enabled && imported.apps[0].review_change);
+    assert_eq!(revoked, ["app.exe"]);
     std::fs::remove_file(executable).unwrap();
     std::fs::remove_file(crate::storage::backup_path(&profile_path)).unwrap();
     std::fs::remove_file(profile_path).unwrap();
     std::fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn first_alerts_coalesce_by_arrival_and_ignore_duplicate_reservations() {
+    use std::time::{Duration, Instant};
+    let (state, a) = prompt_test_state();
+    let mut b = a.clone();
+    b.path = r"C:\second.exe".into();
+    state.app.profile.borrow_mut().apps.push(b.clone());
+    let batch = [(a.path.clone(), "one".to_owned()), (b.path.clone(), "two".to_owned())];
+    process_connect_prompts(HWND::default(), &state, &batch);
+    process_connect_prompts(HWND::default(), &state, &batch);
+    assert_eq!(state.pending_prompts.borrow().len(), 2);
+    let start = Instant::now() - Duration::from_secs(2);
+    let later = start + Duration::from_secs(1);
+    let set_arrival = |path: &std::path::Path, at| {
+        state.pending_prompts.borrow_mut().get_mut(path).unwrap().queued_at = at;
+    };
+    set_arrival(&a.path, Some(start));
+    set_arrival(&b.path, Some(later));
+    assert_eq!(first_alerts::requests(&state).len(), 1);
+    set_arrival(&b.path, Some(start + Duration::from_millis(50)));
+    assert_eq!(first_alerts::requests(&state).len(), 2);
+    set_arrival(&a.path, None);
+    set_arrival(&b.path, None);
+    assert!(!first_alerts::due(&state));
 }
 
 #[test]
@@ -405,7 +580,7 @@ fn prompt_generations_reject_old_clicks_and_old_close_notifications() {
     on_connect_prompt_closed(window.0, prompt_token(&app, 1));
     assert!(state.pending_prompts.borrow().contains_key(&app.path));
     assert_eq!(
-        take_current_prompt(&state, prompt_token(&app, 2)),
+        take_current_prompt(&state, prompt_token(&app, 2)).map(|(path, _)| path),
         Some(app.path.clone())
     );
     assert!(
@@ -554,6 +729,7 @@ fn apps_traffic_cells_distinguish_local_mixed_and_incomplete_samples() {
     let peer = [203, 0, 113, 5];
     let socket = |pid, local: [u8; 4], remote: [u8; 4]| Connection {
         process: "sample.exe".into(), pid,
+        direction: Default::default(),
         local: Endpoint { ip: local.into(), port: 1234 },
         remote: Endpoint { ip: remote.into(), port: 443 },
         protocol: Protocol::Tcp, state: "ESTABLISHED",
@@ -591,6 +767,28 @@ fn apps_traffic_cells_distinguish_local_mixed_and_incomplete_samples() {
         assert_eq!(sorted.iter().map(|r| r.source).collect::<Vec<_>>(), [2, 0, 1]);
     }
 
+    // A configured local proxy changes only the label, even for a mixed path.
+    let proxy = rust_i18n::t!("rc_prompt.local_proxy");
+    let endpoint = "127.0.0.1:41327".parse().unwrap();
+    *state.local_proxies.borrow_mut() = Some([endpoint].into());
+    let client = |pid| Connection {
+        direction: crate::gui::connections::FlowDirection::Outbound,
+        remote: Endpoint { ip: loopback.into(), port: 41327 },
+        ..socket(pid, loopback, loopback)
+    };
+    state.network_snapshot.borrow_mut().connections.extend([client(1), client(4), client(4)]);
+    refresh_app_traffic(&state);
+    let mixed_label = format!("{proxy} · Ethernet");
+    assert_eq!(cells(1), ["1 B/s", "3 B/s", mixed_label.as_str()]);
+    assert_eq!(cells(0), ["0 B/s", "0 B/s", mixed_label.as_str()]);
+    state.network_snapshot.borrow_mut().connections.retain(|c| c.pid != 1 || c.remote.ip.is_loopback());
+    refresh_app_traffic(&state);
+    assert_eq!(cells(0), ["0 B/s", "0 B/s", proxy.as_ref()]);
+    *state.local_proxies.borrow_mut() = None;
+    state.network_snapshot.borrow_mut().connections.push(socket(1, adapter, peer));
+    refresh_app_traffic(&state);
+    assert_eq!(cells(0), ["0 B/s", "0 B/s", local_label.as_ref()]);
+
     // A changed PID owner or missing sample must clear the previous cells,
     // even if an idle socket still supplies an interface name.
     state.network_snapshot.borrow_mut().uncertain_paths.insert(key(0));
@@ -599,6 +797,45 @@ fn apps_traffic_cells_distinguish_local_mixed_and_incomplete_samples() {
     state.network_snapshot.borrow_mut().app_sample = None;
     refresh_app_traffic(&state);
     assert_eq!(cells(1), ["", "", "Ethernet"]);
+}
+
+#[test]
+fn proxy_label_requires_a_live_outbound_client_and_the_exact_endpoint() {
+    use crate::gui::connections::{Connection, Endpoint, FlowDirection, Protocol};
+    let (state, app) = prompt_test_state();
+    let key = path_match_key(&app.path);
+    let mut snapshot = state.network_snapshot.borrow_mut();
+    snapshot.process_paths.insert(7, key.clone());
+    let proxies = ["[::1]:32145".parse().unwrap(), "127.0.0.5:39201".parse().unwrap()].into();
+    let mut client = Connection {
+        process: "sample.exe".into(), pid: 7,
+        local: Endpoint { ip: "::1".parse().unwrap(), port: 51376 },
+        remote: Endpoint { ip: "::1".parse().unwrap(), port: 32145 },
+        direction: FlowDirection::Outbound, protocol: Protocol::Tcp, state: "ESTABLISHED",
+        download_speed: 0, upload_speed: 0, total_bytes: 0, has_stats: false,
+    };
+    let marked = |snapshot: &super::super::network_snapshot::NetworkSnapshot| {
+        app_traffic_by_path(snapshot, Some(&proxies))[&key].has_local_proxy
+    };
+    snapshot.connections.push(client.clone());
+    assert!(marked(&snapshot));
+    for other in [
+        Connection { direction: FlowDirection::Inbound, ..client.clone() },
+        Connection { direction: FlowDirection::Unknown, ..client.clone() },
+        Connection { protocol: Protocol::Udp, ..client.clone() },
+        Connection { state: "TIME_WAIT", ..client.clone() },
+        Connection { state: "RECENT", ..client.clone() },
+        Connection { remote: Endpoint { port: 32146, ..client.remote }, ..client.clone() },
+        Connection { remote: Endpoint { ip: [127, 0, 0, 1].into(), port: 39201 }, ..client.clone() },
+    ] {
+        snapshot.connections[0] = other;
+        assert!(!marked(&snapshot));
+    }
+    client.remote = Endpoint { ip: "::ffff:127.0.0.5".parse().unwrap(), port: 39201 };
+    snapshot.connections[0] = client;
+    assert!(marked(&snapshot));
+    snapshot.uncertain_paths.insert(key.clone());
+    assert!(!marked(&snapshot));
 }
 
 #[test]
@@ -844,6 +1081,404 @@ fn native_exit_dialog_defaults_to_tray_and_requires_explicit_exit() {
     }
 }
 
+/// One mixed installation, one fully allowed installation, a new program
+/// and an obsolete update helper. All paths are disposable sample names.
+fn sample_families(state: &WndState, chinese: bool) {
+    use crate::gui::app_metadata::{AppFamily, LocalMetadata};
+    use std::path::Path;
+    let mut profile = state.app.profile.borrow_mut();
+    let template = profile.apps.iter().find(|a| a.kind() == crate::profile::AppKind::File)
+        .unwrap().clone();
+    profile.apps.clear();
+    state.app_inventory.borrow_mut().clear();
+    state.app_traffic.borrow_mut().clear();
+    let desktop = if chinese { "星桥远程" } else { "Starbridge Desktop" };
+    let drive = if chinese { "云盘" } else { "Cloud Drive" };
+    for (i, (suite, file, en, zh, version, allow, bytes)) in [
+        ("Desktop", "Desktop.exe", "Remote Desktop", "远程桌面", "4.5.0", true, 1024),
+        ("Desktop", r"bin\Desktop.exe", "Remote Desktop", "远程桌面", "4.4.0", true, 512),
+        ("Desktop", r"bin\DesktopUpdate.exe", "Updater", "更新程序", "4.5.0", false, 0),
+        ("Desktop", r"bak\OldSetup.exe", "Old installer", "旧版安装程序", "", true, 0),
+        ("Drive", "Drive.exe", "Drive", "云盘客户端", "2.0.1", true, 8192),
+        ("Drive", "DriveSync.exe", "Sync", "同步服务", "2.0.1", true, 2048),
+        ("Calendar", "Calendar.exe", "Calendar", "日历", "1.0.0", false, 0),
+    ].into_iter().enumerate() {
+        let root = Path::new(r"C:\AskWall-Preview").join(suite);
+        let path = root.join(file);
+        let name = if suite == "Desktop" { desktop } else { drive };
+        let metadata = LocalMetadata {
+            name: if chinese { zh } else { en }.into(),
+            publisher: "Northview".into(),
+            version: version.into(),
+            kind: "x64".into(),
+            family: (suite != "Calendar").then(|| AppFamily { root, name: name.into() }),
+            family_certificate: Some("leaf".into()),
+            missing: i == 3,
+        };
+        state.app_inventory.borrow_mut().insert(path.clone(), metadata);
+        if bytes > 0 {
+            state.app_traffic.borrow_mut().insert(path_match_key(&path), AppTraffic {
+                rate: Traffic { download: bytes, upload: bytes / 4, scope: Scope::Network },
+                interfaces: vec!["Wi-Fi".into()],
+                has_local_proxy: false,
+            });
+        }
+        profile.apps.push(crate::profile::App {
+            path, is_enabled: allow, explicit_block: i == 2,
+            timestamp: 1_735_732_800 + i as i64 * 613,
+            ..template.clone()
+        });
+    }
+}
+
+#[test]
+#[ignore = "Requires local signed components of one installation in ASKWALL_SAMPLE_EXE"]
+fn supplied_installation_has_one_parent_and_independent_children() {
+    let samples = std::env::var_os("ASKWALL_SAMPLE_EXE").unwrap();
+    let inventory = crate::gui::app_metadata::Inventory::load();
+    let (state, template) = prompt_test_state();
+    let mut profile = state.app.profile.borrow_mut();
+    profile.apps.clear();
+    for path in std::env::split_paths(&samples) {
+        let info = inventory.lookup_for_list(&path);
+        state.app_inventory.borrow_mut().insert(path.clone(), info);
+        profile.apps.push(crate::profile::App { path, ..template.clone() });
+    }
+    let count = profile.apps.len();
+    assert!(count > 1);
+    for allow in [true, false] {
+        for app in &mut profile.apps {
+            app.is_enabled = allow;
+            app.explicit_block = !allow;
+        }
+        let saved = profile.apps.clone();
+        let (rows, groups) = families::layout(&state, &profile, "", true);
+        assert_eq!((rows.len(), groups.len()), (1, 1));
+        let title = families::caption(&rows[0], true, Some(&groups[0]), false);
+        eprintln!("{title}");
+        assert!(title.ends_with(&format!("({count})")));
+        assert_eq!(groups[0].paths.len(), count);
+        state.expanded_families.borrow_mut().insert(groups[0].root.clone());
+        let (expanded, _) = families::layout(&state, &profile, "", true);
+        assert_eq!(expanded.len(), count + 1);
+        assert!(expanded[1..].iter().all(|r| r.child && r.app == &saved[r.source]));
+        for child in &expanded[1..] {
+            eprintln!("  {}", child.label(true));
+        }
+        assert_eq!(profile.apps, saved);
+        state.expanded_families.borrow_mut().clear();
+    }
+}
+
+#[test]
+fn installation_groups_require_matching_certificates_and_names_and_exclude_system_hosts() {
+    use crate::gui::app_metadata::{AppFamily, LocalMetadata};
+    let (state, sample) = prompt_test_state();
+    let mut profile = state.app.profile.borrow_mut();
+    let mut check = |root: std::path::PathBuf, files: [&str; 2], names: [&str; 2],
+                     certs: [Option<&str>; 2], allowed: bool| {
+        profile.apps.clear();
+        state.app_inventory.borrow_mut().clear();
+        for i in 0..2 {
+            let path = root.join(files[i]);
+            state.app_inventory.borrow_mut().insert(path.clone(), LocalMetadata {
+                family: Some(AppFamily { root: root.clone(), name: names[i].into() }),
+                family_certificate: certs[i].map(str::to_owned),
+                publisher: "Example".into(),
+                version: "4.5.0".into(),
+                ..Default::default()
+            });
+            profile.apps.push(crate::profile::App {
+                path, is_enabled: allowed, explicit_block: !allowed, ..sample.clone()
+            });
+        }
+        let original = profile.apps.clone();
+        let (rows, groups) = families::layout(&state, &profile, "", true);
+        assert!(groups.is_empty(), "{files:?} {names:?} {certs:?} allowed={allowed}");
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| !row.child && row.app == &original[row.source]));
+        assert_eq!(profile.apps, original);
+    };
+
+    let root = std::path::Path::new(r"C:\AskWall-Preview\Drive");
+    let files = ["Drive.exe", "DriveSync.exe"];
+    let names = ["Drive"; 2];
+    let signed = [Some("leaf"); 2];
+    check(root.into(), files, names, [Some("leaf"), Some("other")], true);
+    check(root.into(), files, names, [Some("leaf"), None], true);
+    check(root.into(), files, names, [None; 2], true);
+    check(root.into(), files, ["Drive", "Other"], signed, true);
+
+    let system = crate::paths::system_windows_dir().unwrap().join("System32");
+    for allowed in [false, true] {
+        check(system.clone(), ["svchost.exe", "taskhostw.exe"], ["Windows"; 2], signed, allowed);
+    }
+}
+
+#[test]
+fn grouped_apps_keep_distinct_permissions_and_live_traffic_under_search_and_sort() {
+    use crate::gui::listview_groups::{GROUP_APP_MISSING, GROUP_APP_MIXED};
+    let (state, _) = prompt_test_state();
+    sample_families(&state, false);
+    let profile = state.app.profile.borrow();
+    let original = profile.apps.clone();
+    let (rows, groups) = families::layout(&state, &profile, "", true);
+    assert_eq!((rows.len(), groups.len()), (4, 2));
+    let parent = rows.iter().find(|r| r.group == GROUP_APP_MIXED).unwrap();
+    let group = &groups[!parent.source];
+    assert!(group.mixed());
+    assert_eq!((group.allowed, group.paths.len()), (2, 3));
+    assert!(!group.paths.contains(&profile.apps[3].path));
+    assert_eq!(rows.iter().find(|r| r.group == GROUP_APP_MISSING).unwrap().source, 3);
+    assert!(parent.metadata.version.is_empty());
+    let totals = parent.total.as_ref().unwrap();
+    assert_eq!((totals.rate.download, totals.rate.upload), (1536, 384));
+    assert_eq!(totals.interface_label(), "Wi-Fi");
+    let helper = path_match_key(&profile.apps[2].path);
+    state.app_traffic.borrow_mut().entry(helper).or_default().has_local_proxy = true;
+    let combined = group.traffic(&state).unwrap();
+    assert_eq!(combined.interface_label(), format!("{} · Wi-Fi", t!("rc_prompt.local_proxy")));
+    assert_eq!(combined.rate, totals.rate);
+    let open = state.expanded_families.borrow_mut().insert(group.root.clone());
+    assert!(open);
+    for column in [0, 2, 3, 4, 5, 7] {
+        state.apps_sort.set(AppsSortState { column, ascending: column % 2 == 0 });
+        let (rows, _) = families::layout(&state, &profile, "", true);
+        let i = rows.iter().position(|r| r.group == GROUP_APP_MIXED).unwrap();
+        assert!(!rows[i].child);
+        let children = &rows[i + 1..i + 4];
+        assert!(children.iter().all(|r| r.child && r.group == GROUP_APP_MIXED));
+        let mut sources = children.iter().map(|r| r.source).collect::<Vec<_>>();
+        sources.sort_unstable();
+        assert_eq!(sources, [0, 1, 2]);
+        let nested = children.iter().find(|r| r.source == 1).unwrap();
+        assert_eq!(nested.metadata.version, "4.4.0");
+    }
+    let (found, groups) = families::layout(&state, &profile, "desktopupdate.exe", true);
+    assert!(groups.is_empty());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].source, 2);
+    assert!(!found[0].child);
+    let target = crate::gui::apps_context_menu::target_from_source(
+        IDC_APPS_PROFILE, 0, found[0].source, &profile, &[], &[],
+    ).unwrap();
+    let mut edited = profile.clone();
+    let selection = AccessSelection::new(&profile, [target.binary_path]);
+    selection.apply(&mut edited, true, 0, 0);
+    assert!(edited.apps[2].is_enabled);
+    edited.apps[2] = original[2].clone();
+    assert_eq!(edited.apps, original);
+    assert_eq!(profile.apps, original);
+    edited.apps[2].review_change = true;
+    edited.apps[2].explicit_block = false;
+    let (rows, families) = families::layout(&state, &edited, "", true);
+    assert!(rows.iter().any(|r| r.source == 2 && !r.child));
+    assert!(families.iter().all(|g| !g.paths.contains(&edited.apps[2].path)));
+}
+
+#[test]
+fn repeated_component_titles_describe_locations_without_guessing_roles() {
+    let (state, _) = prompt_test_state();
+    sample_families(&state, false);
+    let profile = state.app.profile.borrow();
+    let root = std::path::PathBuf::from(r"c:\askwall-preview\DESKTOP");
+    for file in &profile.apps[..2] {
+        let mut inventory = state.app_inventory.borrow_mut();
+        let entry = inventory.get_mut(&file.path).unwrap();
+        entry.family.as_mut().unwrap().root = root.clone();
+    }
+    state.expanded_families.borrow_mut().insert(root);
+    let saved = profile.apps.clone();
+    let (rows, _) = families::layout(&state, &profile, "", true);
+    for (i, location) in [t!("group.install_folder"), t!("group.subfolder", path = "bin")]
+        .into_iter().enumerate()
+    {
+        let row = rows.iter().find(|row| row.source == i).unwrap();
+        assert!(row.child);
+        assert_eq!(row.label(true), format!("Remote Desktop · {location}"));
+        assert_eq!(row.label(false), saved[i].path.to_string_lossy());
+        let (flat, groups) = families::layout(&state, &profile, "desktop.exe", true);
+        assert!(groups.is_empty());
+        assert_eq!(flat.len(), 2);
+        assert_eq!(flat.iter().find(|r| r.source == i).unwrap().label(true), row.label(true));
+    }
+    let (found, _) = families::layout(&state, &profile, r"bin\desktop.exe", true);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].source, 1);
+    assert_eq!(profile.apps, saved);
+}
+
+#[test]
+fn identical_folder_names_across_installations_keep_distinct_labels() {
+    let (state, template) = prompt_test_state();
+    let mut profile = super::super::empty_profile();
+    for dir in [r"C:\甲\bin", r"C:\乙\bin", r"D:\甲\bin"] {
+        let path = std::path::Path::new(dir).join("Sync.exe");
+        profile.apps.push(crate::profile::App { path, ..template.clone() });
+    }
+    let rows = app_list_rows(&state, &profile, "");
+    assert_eq!(rows.len(), 3);
+    let labels: std::collections::HashSet<_> = rows.iter().map(|r| r.label(true)).collect();
+    assert_eq!(labels.len(), 3);
+    assert!(labels.contains(r"Sync.exe · C:\甲\bin"));
+    assert!(labels.contains(r"Sync.exe · D:\甲\bin"));
+    assert_eq!(app_list_rows(&state, &profile, r"c:\乙")[0].label(true), rows[1].label(true));
+}
+
+#[test]
+fn separate_installs_of_the_same_suite_keep_distinct_collapsed_titles() {
+    use crate::gui::app_metadata::{AppFamily, LocalMetadata};
+    let (state, template) = prompt_test_state();
+    let mut profile = super::super::empty_profile();
+    for dir in [r"C:\Apps\Stable\Editor", r"C:\Apps\Beta\Editor"] {
+        let root = std::path::Path::new(dir);
+        for file in ["Editor.exe", "Export.exe"] {
+            let path = root.join(file);
+            state.app_inventory.borrow_mut().insert(path.clone(), LocalMetadata {
+                family: Some(AppFamily { root: root.into(), name: "Editor".into() }),
+                family_certificate: Some("leaf".into()),
+                ..Default::default()
+            });
+            profile.apps.push(crate::profile::App { path, is_enabled: true, ..template.clone() });
+        }
+    }
+    let (parents, groups) = families::layout(&state, &profile, "", true);
+    assert_eq!((parents.len(), groups.len()), (2, 2));
+    for row in parents {
+        let group = &groups[!row.source];
+        let folder = group.root.strip_prefix(r"C:\Apps").unwrap();
+        assert_eq!(row.label(true), format!("Editor · {}", folder.display()));
+        assert_eq!(row.label(false), group.root.to_string_lossy());
+        assert_eq!(group.paths.len(), 2);
+        assert!(group.paths.iter().all(|p| p.starts_with(&group.root)));
+    }
+}
+
+#[test]
+fn installation_references_include_bundled_system_and_blocklist_rules() {
+    use crate::profile::{Action, Direction, Rule};
+    let mut profile = super::super::empty_profile();
+    let rule = |paths: &str| Rule {
+        name: "Example".into(), apps: Some(paths.into()), remote: None, local: None,
+        direction: Direction::Any, action: Action::Block, protocol: None, address_family: None,
+        is_services: false, is_enabled: false, os_version: None, comment: None,
+    };
+    profile.system_rules.push(rule(r"C:\Tests\Main.exe|C:\Tests\Helper.exe"));
+    profile.blocklist_rules.push(rule(r"C:\Tests\Update.exe"));
+    let referenced = families::references(&profile);
+    for path in [r"c:\tests\main.exe", r"c:\tests\helper.exe", r"c:\tests\update.exe"] {
+        assert!(referenced.contains(path));
+    }
+}
+
+#[test]
+fn apps_status_counts_groups_once_after_refresh_and_files_during_search() {
+    use windows::Win32::UI::Controls::{SB_GETTEXTLENGTHW, SB_GETTEXTW};
+    let (state, _) = prompt_test_state();
+    sample_families(&state, false);
+    let window = TestWindow::new();
+    let tab = create_tab_control(window.0).unwrap();
+    insert_tabs(tab).unwrap();
+    state.tab.set(tab);
+    let status = create_status_bar(window.0).unwrap();
+    state.status.set(status);
+    update_status_parts(status, 1000);
+    let lv = window.listview(IDC_APPS_PROFILE);
+    state.listviews[0].set(lv);
+    unsafe {
+        SetWindowLongPtrW(window.0, GWLP_USERDATA, &state as *const _ as isize);
+        SendMessageW(tab, TCM_SETCURSEL, WPARAM(0), LPARAM(0));
+    }
+    let check = |filter: &str, physical: isize, count: i32| {
+        *state.search_text.borrow_mut() = filter.to_owned();
+        populate_apps_tab(&state);
+        on_refresh(window.0);
+        assert_eq!(unsafe { SendMessageW(lv, LVM_GETITEMCOUNT, WPARAM(0), LPARAM(0)) }.0, physical);
+        let length = unsafe { SendMessageW(status, SB_GETTEXTLENGTHW, WPARAM(1), LPARAM(0)) }.0 & 0xffff;
+        let mut text = vec![0u16; length as usize + 1];
+        unsafe { SendMessageW(status, SB_GETTEXTW, WPARAM(1), LPARAM(text.as_mut_ptr() as isize)); }
+        let expected = if count == 0 { t!("status.empty") } else { t!("status.count", count = count) };
+        assert!(String::from_utf16_lossy(&text).starts_with(expected.as_ref()), "{filter} {count}");
+    };
+    check("", 4, 4);
+    state.expanded_families.borrow_mut().insert(r"C:\AskWall-Preview\Desktop".into());
+    check("", 7, 4);
+    check("desktop.exe", 2, 2);
+    check("desktopupdate.exe", 1, 1);
+    check("no-match", 0, 0);
+    check("", 7, 4);
+    state.expanded_families.borrow_mut().clear();
+    check("", 4, 4);
+    unsafe { SetWindowLongPtrW(window.0, GWLP_USERDATA, 0); }
+}
+
+#[test]
+fn installation_disclosure_and_mixed_checkbox_keep_separate_native_hit_targets() {
+    use crate::gui::listview_groups::{GROUP_APP_MISSING, GROUP_APP_MIXED};
+    use windows::Win32::UI::Controls::{
+        CDRF_NOTIFYPOSTPAINT, LVGS_COLLAPSED, LVIR_ICON, LVIR_LABEL, LVM_GETGROUPSTATE,
+        LVM_GETITEMRECT,
+    };
+    let (state, _) = prompt_test_state();
+    sample_families(&state, false);
+    let original = state.app.profile.borrow().apps.clone();
+    let window = TestWindow::new();
+    let lv = window.listview(IDC_APPS_PROFILE);
+    state.listviews[0].set(lv);
+    unsafe { SetWindowLongPtrW(window.0, GWLP_USERDATA, &state as *const _ as isize); }
+    populate_apps_tab(&state);
+    let count = || unsafe { SendMessageW(lv, LVM_GETITEMCOUNT, WPARAM(0), LPARAM(0)).0 as i32 };
+    let missing_collapsed = || unsafe {
+        SendMessageW(lv, LVM_GETGROUPSTATE, WPARAM(GROUP_APP_MISSING as usize),
+            LPARAM(LVGS_COLLAPSED.0 as isize)).0 != 0
+    };
+    let parent = || (0..count()).find(|&r| listview_item_group(lv, r) == Some(GROUP_APP_MIXED)).unwrap();
+    let rect = |part: u32| {
+        let mut area = RECT { left: part as i32, ..Default::default() };
+        let ok = unsafe { SendMessageW(lv, LVM_GETITEMRECT, WPARAM(parent() as usize),
+            LPARAM(&mut area as *mut _ as isize)) };
+        assert_ne!(ok.0, 0);
+        area
+    };
+    let click = |x: i32, double: bool| {
+        let mut event = NMITEMACTIVATE { iItem: parent(), ..Default::default() };
+        let label = rect(LVIR_LABEL);
+        event.ptAction.x = x;
+        event.ptAction.y = (label.top + label.bottom) / 2;
+        families::click(&state, &event, double)
+    };
+    assert_eq!(count(), 4);
+    assert!(missing_collapsed());
+    let mut draw = NMLVCUSTOMDRAW::default();
+    draw.nmcd.hdr.hwndFrom = lv;
+    draw.nmcd.dwDrawStage = CDDS_ITEMPREPAINT;
+    draw.nmcd.dwItemSpec = parent() as usize;
+    draw.nmcd.lItemlParam = LPARAM(listview_item_param(lv, parent()).unwrap());
+    assert!(draw.nmcd.lItemlParam.0 < 0);
+    assert_eq!(on_apps_custom_draw(window.0, LPARAM(&mut draw as *mut _ as isize),
+        IDC_APPS_PROFILE).0, CDRF_NOTIFYPOSTPAINT as isize);
+    assert!(click(rect(LVIR_ICON).left - 8, true));
+    assert!(!click(rect(LVIR_LABEL).left + 35, false));
+    assert_eq!(count(), 4);
+    select_only_row(lv, parent());
+    assert!(click(rect(LVIR_LABEL).left + 3, false));
+    assert!(click(rect(LVIR_LABEL).left + 3, true));
+    assert_eq!(count(), 7);
+    assert_eq!(first_selected_row(lv), parent());
+    for r in parent() + 1..=parent() + 3 {
+        let source = listview_item_param(lv, r).unwrap();
+        assert!((0..3).contains(&source));
+        assert_eq!(listview_item_text(lv, r, 2).unwrap(), original[source as usize].path.to_string_lossy());
+    }
+    run_focused_apps_command(window.0, &state, IDC_APPS_PROFILE, IDM_PROPERTIES);
+    assert_eq!(count(), 4);
+    assert!(click(rect(LVIR_LABEL).left + 35, true));
+    assert_eq!(count(), 7);
+    assert!(missing_collapsed());
+    assert_eq!(state.app.profile.borrow().apps, original);
+    unsafe { SetWindowLongPtrW(window.0, GWLP_USERDATA, 0); }
+}
+
 #[test]
 fn system_hosts_follow_all_app_groups_and_keep_the_native_column_insets() {
     use super::super::listview_groups::{
@@ -891,10 +1526,12 @@ fn system_hosts_follow_all_app_groups_and_keep_the_native_column_insets() {
     for id in [IDC_APPS_PROFILE, IDC_APPS_SERVICE, IDC_APPS_UWP] {
         let list = if id == IDC_APPS_PROFILE { apps } else { window.listview(id) };
         let expected = if id == IDC_APPS_PROFILE {
-            [GROUP_APP_BLOCKED, GROUP_APP_MUTED, GROUP_APP_ALLOWED, GROUP_APP_TIMER,
-             GROUP_APP_SPECIAL, GROUP_APP_BLOCKED_SILENT, GROUP_APP_SERVICE_POLICY]
+            vec![GROUP_APP_BLOCKED, GROUP_APP_MUTED, GROUP_APP_ALLOWED,
+                super::super::listview_groups::GROUP_APP_MIXED, GROUP_APP_TIMER,
+                GROUP_APP_SPECIAL, GROUP_APP_BLOCKED_SILENT, GROUP_APP_SERVICE_POLICY,
+                super::super::listview_groups::GROUP_APP_MISSING]
         } else {
-            [GROUP_APP_BLOCKED, GROUP_APP_MUTED, GROUP_APP_BLOCKED_SILENT, GROUP_APP_SERVICE_POLICY,
+            vec![GROUP_APP_BLOCKED, GROUP_APP_MUTED, GROUP_APP_BLOCKED_SILENT, GROUP_APP_SERVICE_POLICY,
              GROUP_APP_TIMER, GROUP_APP_SPECIAL, GROUP_APP_ALLOWED]
         };
         for (index, gid) in expected.into_iter().enumerate() {
@@ -950,6 +1587,7 @@ fn service_managed_hosts_link_by_path_without_changing_permission_or_search() {
         for pid in [7, 8, 9] {
             snapshot.connections.push(Connection {
                 process: "svchost.exe".into(), pid,
+                direction: Default::default(),
                 local: Endpoint { ip: [192, 0, 2, 1].into(), port: pid as u16 },
                 remote: Endpoint { ip: [203, 0, 113, 1].into(), port: 443 },
                 protocol: Protocol::Tcp, state: "ESTABLISHED",
@@ -1125,6 +1763,7 @@ fn connection_highlight_tracks_filtered_sorted_rows_and_recovers_after_state_cha
         local: Endpoint { ip: [192, 0, 2, 10].into(), port },
         remote: Endpoint { ip: [203, 0, 113, 5].into(), port: 443 },
         protocol: Protocol::Tcp, state: status,
+        direction: Default::default(),
         download_speed: 0, upload_speed: 0, total_bytes: 0, has_stats: false,
     };
     state.network_snapshot.borrow_mut().connections = vec![
@@ -1154,7 +1793,15 @@ fn connection_highlight_tracks_filtered_sorted_rows_and_recovers_after_state_cha
     assert_eq!(listview_item_param(lv, 1), Some(2));
     assert_eq!(fill(0), None);
     assert_eq!(fill(1), Some(COLORREF(0x00ffefe0)));
-    assert_eq!(listview_item_text(lv, 1, 9).as_deref(), Some(""));
+    assert_eq!(listview_item_text(lv, 1, 8).as_deref(), Some("—"));
+    assert_eq!(listview_item_text(lv, 1, 9).as_deref(), Some("ESTABLISHED"));
+    for column in 10..=12 {
+        assert_eq!(listview_item_text(lv, 1, column).as_deref(), Some(""));
+    }
+    state.network_snapshot.borrow_mut().connections[0].state = "RECENT";
+    refresh();
+    assert_eq!(listview_item_text(lv, 1, 9).unwrap(), t!("column.recent"));
+    assert_eq!(fill(1), None);
     state.network_snapshot.borrow_mut().connections[0].state = "TIME_WAIT";
     refresh();
     assert_eq!(fill(1), None);
@@ -1183,6 +1830,7 @@ fn network_refresh_keeps_filtered_source_indices_and_clears_stale_rates() {
     state.listviews[6].set(lv);
     let connection = |process: &str, pid, port| Connection {
         process: process.to_owned(),
+        direction: Default::default(),
         pid,
         local: Endpoint { ip: [192, 0, 2, 1].into(), port },
         remote: Endpoint { ip: [192, 0, 2, 2].into(), port: 443 },
@@ -1219,7 +1867,8 @@ fn network_refresh_keeps_filtered_source_indices_and_clears_stale_rates() {
     apply_file_icons(&state, [(path.clone(), actual)].into());
     assert_eq!(row_image(), actual);
     assert!(state.app_icon_cache.pending().is_empty());
-    assert!(!listview_item_text(lv, 0, 9).unwrap().is_empty());
+    assert_eq!(listview_item_text(lv, 0, 8).as_deref(), Some("—"));
+    assert!(!listview_item_text(lv, 0, 10).unwrap().is_empty());
     select_only_row(lv, 0);
     state.widths_dirty[6].set(false);
     for _ in 0..100 {
@@ -1230,13 +1879,15 @@ fn network_refresh_keeps_filtered_source_indices_and_clears_stale_rates() {
     {
         let mut snapshot = state.network_snapshot.borrow_mut();
         snapshot.connections[1].has_stats = false;
+        snapshot.connections[1].direction = crate::gui::connections::FlowDirection::Inbound;
         snapshot.connections[1].state = "CLOSED";
     }
     state.connections_dirty.set(true);
     populate_connections_tab(&state);
     assert_eq!(first_selected_row(lv), 0);
-    assert_eq!(listview_item_text(lv, 0, 8).as_deref(), Some("CLOSED"));
-    for col in 9..=11 {
+    assert_eq!(listview_item_text(lv, 0, 8).unwrap(), t!("direction.inbound"));
+    assert_eq!(listview_item_text(lv, 0, 9).as_deref(), Some("CLOSED"));
+    for col in 10..=12 {
         assert_eq!(listview_item_text(lv, 0, col).as_deref(), Some(""));
     }
     state.network_snapshot.borrow_mut().connections.remove(0);
@@ -1890,6 +2541,7 @@ fn native_header_changes_save_after_commit_and_survive_auto_refresh() {
     let state = WndState::with_net_meter(app, None);
     state.initializing.set(false);
     let lv = window.listview(IDC_NETWORK);
+    let count = crate::gui::column_sizing::NETWORK_COLUMNS.len();
     state.listviews[6].set(lv);
     unsafe {
         SetWindowLongPtrW(window.0, GWLP_USERDATA, &state as *const _ as isize);
@@ -1935,7 +2587,7 @@ fn native_header_changes_save_after_commit_and_survive_auto_refresh() {
         let header = HWND(SendMessageW(lv, LVM_GETHEADER, WPARAM(0), LPARAM(0)).0);
         let mut item = windows::Win32::UI::Controls::HDITEMW {
             mask: windows::Win32::UI::Controls::HDI_ORDER,
-            iOrder: 11,
+            iOrder: count as i32 - 1,
             ..Default::default()
         };
         let notice = NMHEADERW {
@@ -1954,11 +2606,11 @@ fn native_header_changes_save_after_commit_and_survive_auto_refresh() {
             WPARAM(0),
             LPARAM(&notice as *const _ as isize),
         );
-        let order: Vec<i32> = (0..12).rev().collect();
+        let order: Vec<i32> = (0..count as i32).rev().collect();
         SendMessageW(
             lv,
             LVM_SETCOLUMNORDERARRAY,
-            WPARAM(12),
+            WPARAM(count),
             LPARAM(order.as_ptr() as isize),
         );
         let mut msg = MSG::default();
@@ -1984,9 +2636,9 @@ fn native_header_changes_save_after_commit_and_survive_auto_refresh() {
         .as_ref()
         .expect("saved connections layout");
     assert_eq!(layout.widths[0], 375);
-    assert_eq!(layout.order, (0..12).rev().collect::<Vec<_>>());
+    assert_eq!(layout.order, (0..count as i32).rev().collect::<Vec<_>>());
     autosize_listview_slot(&state, 6);
-    let refreshed = ColumnLayout::capture(lv, 12, 96).unwrap();
+    let refreshed = ColumnLayout::capture(lv, count, 96).unwrap();
     assert_eq!(
         refreshed.widths[0], layout.widths[0],
         "refresh must respect manual width"

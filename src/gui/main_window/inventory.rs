@@ -1,5 +1,6 @@
-//! Display-only metadata, system app lists and icons. The window permits at most
-//! one batch in flight. The background task never holds a pointer to the UI.
+//! One background job for application inventory, icons or alert identities.
+//! Only the main thread reads and applies permissions.
+use super::first_alerts;
 use super::{WndState, repopulate_tab, update_item_count, SendMessageW, TCM_GETCURSEL, WPARAM, LPARAM};
 use crate::gui::app_metadata::{Inventory, LocalMetadata};
 use crate::gui::{services_enum, uwp_enum};
@@ -7,11 +8,13 @@ use crate::profile::AppKind;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 pub(super) type Entries = HashMap<PathBuf, LocalMetadata>;
 
 enum Batch {
     Files(Entries),
+    Alerts(Vec<first_alerts::Ready>),
     Services(Vec<services_enum::ServiceEntry>),
     Packages(Vec<uwp_enum::PackageEntry>),
     Programs(HashMap<PathBuf, i32>),
@@ -31,6 +34,7 @@ pub(super) fn app_metadata(state: &WndState, path: &Path) -> Option<LocalMetadat
 }
 
 pub(super) fn invalidate(state: &WndState) {
+    state.inventory_checked.set(None);
     state.app_inventory.borrow_mut().clear();
     state.app_icon_cache.clear();
     state.rows_dirty[6].set(true);
@@ -61,13 +65,28 @@ pub(super) fn schedule(state: &WndState) {
     schedule_next(state, None);
 }
 
-// A prompt can share a file batch. Start SCM or Store enumeration only
-// when no prompt is waiting for its publisher and program name.
+/// Recheck self-updating programs only while the user is looking at Apps.
+/// An existing batch always finishes first, so this never queues another worker.
+pub(super) fn tick(state: &WndState) {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    if state.inventory_job.borrow().is_none() && first_alerts::due(state) {
+        schedule(state);
+        return;
+    }
+    if state.inventory_checked.get().is_some_and(|t| t.elapsed() >= Duration::from_secs(60))
+        && state.inventory_job.borrow().is_none() && selected(state) == 0
+        && unsafe { IsWindowVisible(state.tab.get()).as_bool() } && can_update_rows(state)
+    {
+        refresh(state, 0);
+    }
+}
+
+// A ready alert batch takes priority over every manual refresh.
 fn next_refresh(pending: &mut Option<usize>, active: usize, has_prompts: bool) -> Option<usize> {
     if *pending != Some(active) {
         *pending = None;
     }
-    if has_prompts && active != 0 { None } else { pending.take() }
+    if has_prompts { None } else { pending.take() }
 }
 
 fn schedule_next(state: &WndState, mut pending: Option<usize>) {
@@ -82,21 +101,21 @@ fn schedule_next(state: &WndState, mut pending: Option<usize>) {
         }
         return;
     }
-    let prompts: Vec<_> = state.pending_prompts.borrow().iter()
-        .filter(|(_, prompt)| !prompt.identity_requested)
-        .map(|(path, prompt)| (prompt.parent.0, prompt.id, path.clone()))
-        .collect();
+    let prompts = first_alerts::requests(state);
     let active = selected(state);
     let refresh = next_refresh(&mut pending, active, !prompts.is_empty());
     let enumerate = matches!(refresh, Some(1 | 2));
     let mut paths = HashSet::new();
-    if !enumerate {
+    if !enumerate && prompts.is_empty() {
         paths = profile_files(state);
-        // A manual reread keeps the old values on screen until the result
-        // arrives. Automatic work still skips every previously known path.
+        // Keep old rows visible during a full scan. Incremental batches
+        // read only new entries.
         state.app_inventory.borrow_mut().retain(|path, _| {
             if refresh == Some(0) { paths.contains(path) } else { paths.remove(path) }
         });
+        if refresh == Some(0) || state.inventory_checked.get().is_none() {
+            state.inventory_checked.set(Some(Instant::now()));
+        }
     }
     // Defer shell work until the Store tab is opened. Leave room between
     // batches for new connection prompts, which always take priority.
@@ -140,34 +159,19 @@ fn schedule_next(state: &WndState, mut pending: Option<usize>) {
             return;
         }
         let index = Inventory::load();
-        let mut entries = Entries::new();
-        // Prioritize unanswered prompts. Never use a previous process's
-        // signer, an installation directory or a product name for trust.
-        for (parent, id, original) in prompts {
-            let path = crate::profile::App::resolve(&original).into_owned();
-            let info = index.lookup(&path);
-            let signer = if verify && crate::gui::app_metadata::local_executable(&path).is_some() {
-                super::verify_signature(&path, true).signer
-            } else {
-                None
-            };
-            crate::gui::connect_dialog::update_identity(
-                windows::Win32::Foundation::HWND(parent), id, &original,
-                &info.name, &info.publisher, signer.as_deref(),
-            );
-            paths.remove(&path);
-            entries.insert(path, info);
+        if !prompts.is_empty() {
+            let ready = first_alerts::prepare(&index, prompts, verify);
+            let _ = tx.send(Batch::Alerts(ready));
+            return;
         }
+        let mut entries = Entries::new();
         for path in paths {
-            let info = index.lookup(&path);
+            let info = index.lookup_for_list(&path);
             entries.insert(path, info);
         }
         let _ = tx.send(Batch::Files(entries));
     });
     if result.is_ok() {
-        for prompt in state.pending_prompts.borrow_mut().values_mut() {
-            prompt.identity_requested = true;
-        }
         *state.inventory_job.borrow_mut() = Some(Job { rx, stale: false, pending });
     }
 }
@@ -244,6 +248,10 @@ pub(super) fn drain(state: &WndState) {
             &mut state.app_inventory.borrow_mut(), files, &profile_files(state), stale,
         ).then_some(0),
         _ if stale => None,
+        Batch::Alerts(ready) => {
+            first_alerts::present(state, ready);
+            None
+        }
         Batch::Services(entries) => replace_visible(
             &mut state.services.borrow_mut(), entries, active == 1,
         ).then_some(1),
@@ -302,6 +310,13 @@ mod tests {
         next.get_mut(&path).unwrap().version = "2".into();
         assert!(merge(&mut cache, next, &current, false));
         assert_eq!(cache[&path].version, "2");
+        let mut absent = cache.clone();
+        absent.get_mut(&path).unwrap().missing = true;
+        assert!(merge(&mut cache, absent.clone(), &current, false));
+        assert!(!merge(&mut cache, absent, &current, false));
+        let restored = Entries::from([(path.clone(), LocalMetadata::default())]);
+        assert!(merge(&mut cache, restored, &current, false));
+        assert!(!cache[&path].missing);
     }
 
     #[test]
@@ -325,7 +340,8 @@ mod tests {
         assert_eq!(next_refresh(&mut pending, 0, false), None);
         assert_eq!(pending, None);
         pending = Some(0);
-        assert_eq!(next_refresh(&mut pending, 0, true), Some(0));
+        assert_eq!(next_refresh(&mut pending, 0, true), None);
+        assert_eq!(next_refresh(&mut pending, 0, false), Some(0));
     }
 
     #[test]
@@ -340,13 +356,16 @@ mod tests {
         let state = WndState::with_net_meter(app, None);
         let (_tx, rx) = mpsc::channel();
         *state.signed_tx.borrow_mut() = Some(mpsc::channel().0);
+        state.inventory_checked.set(Some(Instant::now() - Duration::from_secs(61)));
         *state.inventory_job.borrow_mut() = Some(Job { rx, stale: false, pending: None });
         for _ in 0..10 {
             refresh(&state, 1);
         }
         schedule(&state);
+        tick(&state);
         assert_eq!(state.inventory_job.borrow().as_ref().unwrap().pending, Some(1));
         invalidate(&state);
+        assert!(state.inventory_checked.get().is_none());
         let job = state.inventory_job.borrow();
         assert!(job.as_ref().unwrap().stale);
         assert_eq!(job.as_ref().unwrap().pending, None);

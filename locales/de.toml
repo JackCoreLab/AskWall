@@ -20,6 +20,7 @@ exit = "&Beenden"
 
 # --- Bearbeiten-Menü ---
 [edit]
+purge_missing = "Einträge für &fehlende Dateien entfernen…"
 purge_unused = "&Unbenutzte Apps entfernen"
 purge_timers = "&Timer entfernen"
 clear_log = "Protokoll &löschen"
@@ -71,6 +72,16 @@ packets_log = "Firewall-Ereignisse"
 
 # --- Spaltenüberschriften ---
 [column]
+local_address = "Lokale Adresse"
+local_host = "Lokaler Host"
+local_port = "Lokaler Port"
+remote_address = "Remoteadresse"
+remote_host = "Remotehost"
+remote_port = "Remoteport"
+recent = "Letzte Aktivität"
+received = "Empfangen"
+sent = "Gesendet"
+both = "Beides"
 publisher = "Herausgeber"
 app_version = "Version"
 app_kind = "Typ"
@@ -98,6 +109,13 @@ index = "#"
 
 # --- Gruppenüberschriften ---
 [group]
+install_folder = "Installationsordner"
+subfolder = "Unterordner %{path}"
+missing = "Fehlende Dateien"
+mixed = "Teilweise erlaubt"
+components = "%{allowed}/%{count} erlaubt"
+changed = "App geändert"
+undecided = "Offen"
 blocked = "Ausstehend · Standardregeln gelten"
 pending = "Ausstehend"
 muted = "Offen · Benachrichtigungen stumm"
@@ -145,6 +163,8 @@ settings = "Einstellungen"
 
 # --- Statusleiste ---
 [status]
+no_missing = "Keine entfernbaren Einträge für fehlende Dateien."
+missing_changed = "Ein Eintrag oder eine Datei hat sich geändert. Bitte erneut prüfen."
 selection_allowed = "Netzwerkzugriff für %{count} ausgewählte Einträge zugelassen"
 selection_blocked = "Netzwerkzugriff für %{count} ausgewählte Einträge blockiert"
 host_connections = "Verbindungen von %{name} · Suche leeren, um alle anzuzeigen"
@@ -207,8 +227,8 @@ purged_apps = "%{count} unbenutzte App(s) entfernt."
 cleared_timers = "Beendete temporäre Freigaben: %{count}"
 skip_uac_enabled = "AskWall startet für Administratoren ohne UAC-Abfrage."
 skip_uac_disabled = "Für Administratoraktionen gilt wieder die UAC-Abfrage."
-hash_drift_one = "Hash-Abweichung: %{name}"
-hash_drift_many = "Hash-Abweichung bei %{count} Apps (siehe Protokoll)"
+hash_drift_one = "%{name} wurde geändert. Netzwerkzugriff erneut prüfen."
+hash_drift_many = "%{count} Apps wurden geändert. Netzwerkzugriff erneut prüfen."
 filters_removed = "%{filters} Filter entfernt, %{sublayers} Sublayer gelöscht."
 filters_installed = "%{added} Filter installiert, %{skipped} übersprungen."
 tray_blocked = "AskWall – blockiert: %{name}"
@@ -232,6 +252,7 @@ properties_signed = "AskWall – Eigenschaften (signiert von %{signer})"
 
 # --- Dialognachrichten ---
 [message]
+remove_missing = "Die folgenden %{count} Einträge samt gespeicherten Entscheidungen entfernen? Pro Vorgang sind bis zu 10 Einträge möglich. Dateien bleiben erhalten."
 elevate_offer_body = "AskWall benötigt Administratorrechte, um den Schutz zu verwalten, Netzwerkereignisse zu empfangen und Verbindungsanfragen anzuzeigen.\n\nAskWall jetzt als Administrator neu starten?"
 filter_update_failed = "Die Richtlinie konnte nicht angewendet werden. Prüfen Sie den Schutzstatus und die ausstehenden Änderungen."
 update_available_body = "AskWall %{latest} ist verfügbar (Sie verwenden %{current}).\n\nReleases-Seite im Browser öffnen?"
@@ -260,6 +281,8 @@ blocked_notification = "Blockiert: %{app}"
 
 # --- Kontextmenü ---
 [context]
+expand = "Komponenten einblenden"
+collapse = "Komponenten ausblenden"
 host_connections = "Verbindungen dieses Hostprozesses anzeigen"
 host_services = "Zugehörige Dienste anzeigen"
 host_allow = "Netzwerkzugriff für den gesamten Hostprozess zulassen"
@@ -428,14 +451,14 @@ hint = "Doppelklicken Sie auf einen Eintrag, um ihn zu ändern."
 group_connections = "Verbindungen"
 block_outbound = "Ausgehende Verbindungen standardmäßig blockieren"
 block_inbound = "Eingehende Verbindungen standardmäßig blockieren"
-allow_loopback = "Lokale Verbindungen auf diesem PC zulassen (Loopback)"
+allow_loopback = "Lokale Verbindungen außer erkannten Proxys zulassen"
 allow_6to4 = "IPv6-Tunnel (6to4) und Nachbarerkennung zulassen"
 group_security = "Sicherheit"
 stealth_mode = "Port-Scanning verhindern (Stealth-Modus)"
 boottime_filters = "Bootzeit-Filter aktivieren"
 group_advanced = "Erweitert"
 check_signatures = "Apps auf digitale Signaturen prüfen"
-use_hashes = "Datei-Hashes zur App-Identifikation verwenden"
+use_hashes = "Änderungen prüfen, Rechte bei sicheren Updates mit gleicher Signatur behalten"
 resolve_addresses = "Netzwerkadressen auflösen"
 
 # --- Einstellungsseite: Sperrliste ---
@@ -484,6 +507,11 @@ close = "Schließen"
 
 # --- Verbindungsaufforderung ---
 [rc_prompt]
+local_proxy = "Lokaler Proxy"
+group_header = "Ausgewählten Komponenten Netzwerkzugriff erlauben?"
+component = "Komponente"
+group_hint = "Die Entscheidung gilt nur für markierte Komponenten. Die übrigen bleiben offen."
+changed = "App geändert. Netzwerkzugriff erneut erlauben?"
 path = "Dateipfad"
 publisher = "Herausgeber"
 remote = "Gegenstelle"

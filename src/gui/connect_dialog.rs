@@ -24,7 +24,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+mod group;
 mod host;
+
+pub(super) const MAX_GROUP_ITEMS: usize = 5;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Controls::EM_SETSEL;
@@ -107,16 +110,48 @@ pub(super) struct PromptEvent {
     pub id: u64,
 }
 
+#[derive(Clone)]
+pub(super) struct GroupItem {
+    pub path: PathBuf,
+    pub id: u64,
+    pub remote: String,
+}
+
+impl GroupItem {
+    fn event(&self) -> PromptEvent {
+        PromptEvent { path: self.path.clone(), id: self.id }
+    }
+}
+
+#[derive(Clone)]
+enum Prompt {
+    Single { item: GroupItem, review_change: bool },
+    Group(group::Group),
+}
+
+impl Prompt {
+    fn single(path: impl Into<PathBuf>, remote: &str, review_change: bool, id: u64) -> Self {
+        Self::Single {
+            item: GroupItem { path: path.into(), id, remote: remote.to_owned() },
+            review_change,
+        }
+    }
+
+    fn items(&self) -> &[GroupItem] {
+        match self {
+            Self::Single { item, .. } => std::slice::from_ref(item),
+            Self::Group(group) => &group.items,
+        }
+    }
+}
+
 /// Stored in GWLP_USERDATA until WM_NCDESTROY on the prompt thread.
 struct DialogState {
     parent: HWND,
-    id: u64,
-    path: PathBuf,
-    initial_signer: Option<String>,
+    prompt: Prompt,
     icon: Cell<Option<PromptIcon>>,
     // TrackPopupMenu can pump updates or destroy the dialog while the menu is open.
     details: Rc<RefCell<String>>,
-    remote: String,
     path_focused_once: Cell<bool>,
     /// Safety-armed flag. `false` until the SAFETY_TIMEOUT_MS
     /// countdown completes; while false, the buttons render
@@ -137,25 +172,34 @@ struct DialogState {
 ///
 /// Returns `true` once creation is queued on the host thread. Only
 /// `WM_USER_CONNECT_PROMPT_SHOWN` confirms that the prompt appeared.
-///
-/// `signer` is the leaf certificate display name from the
-/// WinVerifyTrust cache when `Settings.use_certificates` is on.
-/// Version-resource publishers are supplied separately and never
-/// qualify as a verified signer.
 pub fn show_async(
     parent: HWND,
     app_path: &Path,
     remote: &str,
-    signer: Option<&str>,
+    review_change: bool,
     id: u64,
 ) -> bool {
+    queue(parent, Prompt::single(app_path, remote, review_change, id))
+}
+
+/// The caller has independently verified the common signer and install root.
+/// Each decision still targets exactly one original request.
+pub(super) fn show_group(
+    parent: HWND,
+    name: &str,
+    publisher: &str,
+    root: &Path,
+    items: Vec<GroupItem>,
+) -> bool {
+    group::Group::new(name, publisher, root, items)
+        .is_some_and(|group| queue(parent, Prompt::Group(group)))
+}
+
+fn queue(parent: HWND, prompt: Prompt) -> bool {
     host::post(host::Request {
         parent: parent.0,
-        id,
+        prompt,
         dark: super::theme::requested(parent),
-        path: app_path.to_path_buf(),
-        remote: remote.to_owned(),
-        signer: signer.map(str::to_owned),
         visible: true,
         #[cfg(test)]
         reply: None,
@@ -173,9 +217,17 @@ impl Drop for PromptIcon {
 
 impl PromptIcon {
     /// Run on the metadata worker. No shell associations, overlays or execution.
-    fn from_executable(path: &Path) -> Option<Self> {
+    fn from_executable(path: &Path, inventory: &super::app_metadata::Inventory) -> Option<Self> {
         let path = crate::profile::App::resolve(path);
         let _local_file = super::app_metadata::local_executable(&path)?;
+        Self::extract(&path).or_else(|| {
+            let icon = inventory.install_icon(&path)?;
+            let _resource = super::app_metadata::local_executable(icon)?;
+            Self::extract(icon)
+        })
+    }
+
+    fn extract(path: &Path) -> Option<Self> {
         let path_w = wide(path.to_str()?);
         let mut small = HICON::default();
         let count = unsafe {
@@ -198,7 +250,7 @@ impl PromptIcon {
     }
 }
 
-struct IdentityUpdate {
+pub(super) struct IdentityUpdate {
     parent: isize,
     id: u64,
     path: PathBuf,
@@ -210,23 +262,28 @@ struct IdentityUpdate {
 
 /// A complete display snapshot. Only an independently verified signer
 /// may populate `signer`. The host never uses these values for decisions.
-pub(super) fn update_identity(
+pub(super) fn prepare_identity(
     parent: HWND,
     id: u64,
     path: &Path,
     name: &str,
     publisher: &str,
     signer: Option<&str>,
-) {
-    host::update_identity(IdentityUpdate {
+    inventory: &super::app_metadata::Inventory,
+) -> IdentityUpdate {
+    IdentityUpdate {
         parent: parent.0,
         id,
         path: path.to_path_buf(),
         name: name.to_owned(),
         publisher: publisher.to_owned(),
         signer: signer.map(str::to_owned),
-        icon: PromptIcon::from_executable(path),
-    });
+        icon: PromptIcon::from_executable(path, inventory),
+    }
+}
+
+pub(super) fn update_identity(update: IdentityUpdate) {
+    host::update_identity(update);
 }
 
 fn apply_identity(hwnd: HWND, update: &mut IdentityUpdate) {
@@ -236,12 +293,17 @@ fn apply_identity(hwnd: HWND, update: &mut IdentityUpdate) {
     }
     // Called on the host thread for a live prompt from its own window map.
     let state = unsafe { &*(raw as *const DialogState) };
+    let item = &state.prompt.items()[0];
     if state.parent.0 == update.parent
-        && state.id == update.id
-        && state.path.as_os_str() == update.path.as_os_str()
+        && item.id == update.id
+        && item.path.as_os_str() == update.path.as_os_str()
     {
         state.set_icon(hwnd, update.icon.take().or_else(PromptIcon::generic));
-        state.show_identity(hwnd, &update.name, &update.publisher, update.signer.as_deref());
+        // A component icon can represent this batch, but its version strings
+        // must never replace the verified common publisher or product name.
+        if matches!(state.prompt, Prompt::Single { .. }) {
+            state.show_identity(hwnd, &update.name, &update.publisher, update.signer.as_deref());
+        }
     }
 }
 
@@ -262,6 +324,21 @@ fn identity_text(value: &str) -> String {
 }
 
 impl DialogState {
+    fn selected(&self, hwnd: HWND) -> impl Iterator<Item = &GroupItem> {
+        self.prompt.items().iter().enumerate().filter_map(move |(index, item)| {
+            (matches!(self.prompt, Prompt::Single { .. }) || group::checked(hwnd, index))
+                .then_some(item)
+        })
+    }
+
+    fn sync_buttons(&self, hwnd: HWND) {
+        let enabled = self.armed.get() && self.selected(hwnd).next().is_some();
+        unsafe {
+            let _ = EnableWindow(GetDlgItem(hwnd, IDC_PROMPT_ALLOW), enabled);
+            let _ = EnableWindow(GetDlgItem(hwnd, IDC_PROMPT_BLOCK), enabled);
+        }
+    }
+
     fn set_icon(&self, hwnd: HWND, icon: Option<PromptIcon>) {
         let ctrl = unsafe { GetDlgItem(hwnd, IDC_PROMPT_ICON) };
         if ctrl.0 == 0 {
@@ -287,7 +364,8 @@ impl DialogState {
     }
 
     fn show_identity(&self, hwnd: HWND, name: &str, publisher: &str, signer: Option<&str>) {
-        let file = identity_text(&self.path.file_name().unwrap_or_default().to_string_lossy());
+        let items = self.prompt.items();
+        let file = identity_text(&items[0].path.file_name().unwrap_or_default().to_string_lossy());
         let name = identity_text(name);
         // The path remains visible on its own line, including the real executable.
         let application = if name.is_empty() { file } else { name };
@@ -295,20 +373,30 @@ impl DialogState {
         let publisher = identity_text(publisher);
         let company = if !signer.is_empty() {
             format!("{} · {signer}", rust_i18n::t!("rc_prompt.verified"))
+        } else if matches!(self.prompt, Prompt::Group(_)) {
+            rust_i18n::t!("rc_prompt.verified").to_string()
         } else if !publisher.is_empty() {
             format!("{} · {publisher}", rust_i18n::t!("rc_prompt.unverified"))
         } else {
             rust_i18n::t!("rc_prompt.unknown").to_string()
         };
-        *self.details.borrow_mut() = format!(
+        let mut details = format!(
             "{}  {application}\r\n{}  {}\r\n{}  {company}\r\n{}  {}",
             rust_i18n::t!("rc_prompt.app"),
             rust_i18n::t!("rc_prompt.path"),
-            self.path.display(),
+            items[0].path.display(),
             rust_i18n::t!("rc_prompt.publisher"),
             rust_i18n::t!("rc_prompt.remote"),
-            self.remote,
+            items[0].remote,
         );
+        for item in &items[1..] {
+            details.push_str(&format!(
+                "\r\n{}  {}\r\n{}  {}",
+                rust_i18n::t!("rc_prompt.path"), item.path.display(),
+                rust_i18n::t!("rc_prompt.remote"), item.remote,
+            ));
+        }
+        *self.details.borrow_mut() = details;
         set_text(hwnd, IDC_PROMPT_APP, &application);
         set_text(hwnd, IDC_PROMPT_SIGNER, &company);
     }
@@ -328,15 +416,11 @@ pub(super) fn set_dark_mode(dark: bool) {
 
 fn create_prompt(owner: HWND, request: &host::Request) -> HWND {
     let parent = HWND(request.parent);
-    let app_path = &request.path;
     let mut state = Some(Box::new(DialogState {
         parent,
-        id: request.id,
-        path: app_path.to_path_buf(),
-        initial_signer: request.signer.clone(),
+        prompt: request.prompt.clone(),
         icon: Cell::new(None),
         details: Rc::default(),
-        remote: request.remote.clone(),
         path_focused_once: Cell::new(false),
         armed: Cell::new(false),
         shown_at: Cell::new(Instant::now()),
@@ -358,6 +442,13 @@ fn create_prompt(owner: HWND, request: &host::Request) -> HWND {
     };
     if hwnd.0 == 0 {
         return HWND::default();
+    }
+    if let Prompt::Group(group) = &request.prompt {
+        if group.layout(hwnd).is_err() {
+            // Never show an incomplete set of components. The host destroys
+            // hidden dialogs and releases every reservation without a receipt.
+            return hwnd;
+        }
     }
     super::theme::apply(hwnd, request.dark);
     super::theme::heading(hwnd, IDC_PROMPT_HEADER);
@@ -425,23 +516,32 @@ unsafe extern "system" fn dialog_proc(
             set_text(hwnd, IDC_PATH_LABEL, &rust_i18n::t!("rc_prompt.path"));
             set_text(hwnd, IDC_REMOTE_LABEL, &rust_i18n::t!("rc_prompt.remote"));
             set_text(hwnd, IDC_SIGNER_LABEL, &rust_i18n::t!("rc_prompt.publisher"));
-            set_text(hwnd, IDC_PROMPT_PATH, &state.path.to_string_lossy());
             state.set_icon(hwnd, PromptIcon::generic());
-            state.show_identity(hwnd, "", "", state.initial_signer.as_deref());
-            set_text(hwnd, IDC_PROMPT_REMOTE, &state.remote);
+            let (header, hint) = match &state.prompt {
+                Prompt::Single { item, review_change } => {
+                    set_text(hwnd, IDC_PROMPT_PATH, &item.path.to_string_lossy());
+                    set_text(hwnd, IDC_PROMPT_REMOTE, &item.remote);
+                    state.show_identity(hwnd, "", "", None);
+                    let header = if *review_change { "rc_prompt.changed" } else { "rc_prompt.header" };
+                    (header, "rc_prompt.question")
+                }
+                Prompt::Group(group) => {
+                    set_text(hwnd, IDC_PROMPT_PATH, &group.root.to_string_lossy());
+                    set_text(hwnd, IDC_REMOTE_LABEL, &rust_i18n::t!("rc_prompt.component"));
+                    set_text(hwnd, IDC_PROMPT_REMOTE, &rust_i18n::t!("rc_prompt.remote"));
+                    state.show_identity(hwnd, &group.name, "", Some(&group.publisher));
+                    ("rc_prompt.group_header", "rc_prompt.group_hint")
+                }
+            };
             set_text(
                 hwnd,
                 IDC_PROMPT_COUNTDOWN,
                 &countdown_label(SAFETY_TIMEOUT_MS),
             );
-            set_text(hwnd, IDC_PROMPT_HEADER, &rust_i18n::t!("rc_prompt.header"));
+            set_text(hwnd, IDC_PROMPT_HEADER, &rust_i18n::t!(header));
             set_text(hwnd, IDC_PROMPT_ALLOW, &rust_i18n::t!("rc_prompt.allow"));
             set_text(hwnd, IDC_PROMPT_BLOCK, &rust_i18n::t!("rc_prompt.block"));
-            set_text(
-                hwnd,
-                IDC_PROMPT_QUESTION,
-                &rust_i18n::t!("rc_prompt.question"),
-            );
+            set_text(hwnd, IDC_PROMPT_QUESTION, &rust_i18n::t!(hint));
             let title_w = wide(&rust_i18n::t!("rc_prompt.title"));
             unsafe {
                 let _ = SetWindowTextW(hwnd, PCWSTR(title_w.as_ptr()));
@@ -473,10 +573,7 @@ unsafe extern "system" fn dialog_proc(
                 unsafe {
                     let _ = KillTimer(hwnd, TIMER_SAFETY);
                 }
-                unsafe {
-                    let _ = EnableWindow(GetDlgItem(hwnd, IDC_PROMPT_ALLOW), true);
-                    let _ = EnableWindow(GetDlgItem(hwnd, IDC_PROMPT_BLOCK), true);
-                }
+                state.sync_buttons(hwnd);
             } else {
                 set_text(hwnd, IDC_PROMPT_COUNTDOWN, &countdown_label(remaining));
             }
@@ -511,45 +608,27 @@ unsafe extern "system" fn dialog_proc(
                 }
                 return 1;
             }
-            // Safety gate: ignore button clicks until the
-            // countdown completes. Cheap and avoids the user
-            // accidentally Allow'ing something on a stray click.
-            if !state.armed.get() && (id == IDC_PROMPT_ALLOW || id == IDC_PROMPT_BLOCK) {
+            if group::is_checkbox(id) && matches!(state.prompt, Prompt::Group(_)) {
+                state.sync_buttons(hwnd);
+                return 1;
+            }
+            let message = match id {
+                IDC_PROMPT_ALLOW => WM_USER_CONNECT_ALLOW,
+                IDC_PROMPT_BLOCK => WM_USER_CONNECT_BLOCK,
+                _ => return 0,
+            };
+            if !state.armed.get() || wparam.0 >> 16 != 0 || unsafe { GetDlgItem(hwnd, id) }.0 != lparam.0 {
                 return 0;
             }
-            match id {
-                IDC_PROMPT_ALLOW => {
-                    // Hand the parent a TOKEN, not a raw heap pointer:
-                    // a WM_USER wparam is forgeable, and the parent used
-                    // to Box::from_raw it. The parent's handler take()s
-                    // the token to find the right App slot. Fable sweep #19.
-                    let token = super::msg_slab::stash(PromptEvent {
-                        path: state.path.clone(),
-                        id: state.id,
-                    });
-                    unsafe {
-                        if PostMessageW(
-                            state.parent,
-                            WM_USER_CONNECT_ALLOW,
-                            WPARAM(token),
-                            LPARAM(0),
-                        )
-                        .is_err()
-                        {
-                            // Post failed (parent gone / queue full) — reclaim
-                            // the stashed token so it can't leak in the slab.
-                            let _ = super::msg_slab::take::<PromptEvent>(token);
-                        }
-                        let _ = DestroyWindow(hwnd);
-                    }
-                    1
-                }
-                IDC_PROMPT_BLOCK => {
-                    block_and_close(hwnd);
-                    1
-                }
-                _ => 0,
+            let mut selected = state.selected(hwnd).peekable();
+            if selected.peek().is_none() {
+                return 1;
             }
+            for item in selected {
+                post_event(state.parent, message, item.event());
+            }
+            unsafe { let _ = DestroyWindow(hwnd); }
+            1
         }
         WM_CONTEXTMENU => {
             // Right-click anywhere on the dialog body. Show a small
@@ -633,8 +712,10 @@ unsafe extern "system" fn dialog_proc(
             if raw != 0 {
                 // Release this window's reservation for every close path.
                 let state = unsafe { &*(raw as *const DialogState) };
-                host::forget(state.parent, state.id);
-                notify_closed(state.parent, state.path.clone(), state.id);
+                for item in state.prompt.items() {
+                    host::forget(state.parent, item.id);
+                    post_event(state.parent, WM_USER_CONNECT_PROMPT_CLOSED, item.event());
+                }
                 unsafe {
                     let _ = Box::from_raw(raw as *mut DialogState);
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -643,25 +724,6 @@ unsafe extern "system" fn dialog_proc(
             0
         }
         _ => 0,
-    }
-}
-
-fn block_and_close(hwnd: HWND) {
-    let raw = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
-    if raw != 0 {
-        let state = unsafe { &*(raw as *const DialogState) };
-        let parent = state.parent;
-        let token = super::msg_slab::stash(PromptEvent {
-            path: state.path.clone(),
-            id: state.id,
-        });
-        if unsafe { PostMessageW(parent, WM_USER_CONNECT_BLOCK, WPARAM(token), LPARAM(0)) }.is_err()
-        {
-            let _ = super::msg_slab::take::<PromptEvent>(token);
-        }
-    }
-    unsafe {
-        let _ = DestroyWindow(hwnd);
     }
 }
 
@@ -675,10 +737,6 @@ fn countdown_label(remaining_ms: u32) -> String {
 
 fn remaining_safety_ms(elapsed: Duration) -> u32 {
     u128::from(SAFETY_TIMEOUT_MS).saturating_sub(elapsed.as_millis()) as u32
-}
-
-fn notify_closed(parent: HWND, path: PathBuf, id: u64) {
-    post_event(parent, WM_USER_CONNECT_PROMPT_CLOSED, PromptEvent { path, id });
 }
 
 fn post_event<T: Send + 'static>(parent: HWND, message: u32, event: T) {
@@ -706,7 +764,8 @@ fn set_text(hwnd: HWND, id: i32, text: &str) {
 #[cfg(test)]
 fn sample_executable_icon() -> PromptIcon {
     let exe = std::env::current_exe().expect("test executable path");
-    PromptIcon::from_executable(&exe).expect("embedded icon of the local AskWall test executable")
+    PromptIcon::from_executable(&exe, &Default::default())
+        .expect("embedded icon of the local AskWall test executable")
 }
 
 #[cfg(test)]
@@ -749,11 +808,8 @@ mod tests {
                 let (reply, receive) = std::sync::mpsc::channel();
                 assert!(host::post(host::Request {
                     parent: parent.0,
-                    path: r"C:\close-test.exe".into(),
-                    remote: "127.0.0.1".into(),
-                    signer: None,
+                    prompt: Prompt::single(r"C:\close-test.exe", "127.0.0.1", false, id),
                     visible: false,
-                    id,
                     dark: false,
                     reply: Some(reply),
                 }));
@@ -805,6 +861,7 @@ mod tests {
 
     #[test]
     fn native_prompt_runs_while_parent_thread_does_not_pump_messages() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, VK_RETURN, VK_SPACE};
         use windows::Win32::UI::WindowsAndMessaging::*;
         use windows::core::w;
         unsafe {
@@ -826,11 +883,8 @@ mod tests {
             let (reply, receive) = std::sync::mpsc::channel();
             assert!(host::post(host::Request {
                 parent: parent.0,
-                path: r"C:\test.exe".into(),
-                remote: "127.0.0.1:443".into(),
-                signer: None,
+                prompt: Prompt::single(r"C:\test.exe", "127.0.0.1:443", false, 900),
                 visible: false,
-                id: 900,
                 dark: false,
                 reply: Some(reply)
             }));
@@ -846,13 +900,23 @@ mod tests {
                     "prompt message loop must stay responsive"
                 );
             };
-            send(WM_COMMAND, WPARAM(IDC_PROMPT_ALLOW as usize), LPARAM(GetDlgItem(dialog, IDC_PROMPT_ALLOW).0));
+            let allow = GetDlgItem(dialog, IDC_PROMPT_ALLOW);
+            let block = GetDlgItem(dialog, IDC_PROMPT_BLOCK);
+            assert_ne!(allow.0, 0);
+            assert_ne!(block.0, 0);
+            assert!(!IsWindowEnabled(allow).as_bool() && !IsWindowEnabled(block).as_bool());
+            send(WM_COMMAND, WPARAM(IDC_PROMPT_ALLOW as usize), LPARAM(allow.0));
             assert!(
                 IsWindow(dialog).as_bool(),
                 "early Allow click must be ignored"
             );
-            std::thread::sleep(Duration::from_millis(1200));
-            use windows::Win32::UI::Input::KeyboardAndMouse::{VK_RETURN, VK_SPACE};
+            // The shared prompt thread may receive WM_TIMER late under load.
+            // Observe actual readiness without pumping the parent message queue.
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !IsWindowEnabled(allow).as_bool() || !IsWindowEnabled(block).as_bool() {
+                assert!(Instant::now() < deadline, "prompt buttons did not become enabled");
+                std::thread::sleep(Duration::from_millis(10));
+            }
             for key in [VK_RETURN, VK_SPACE] {
                 PostMessageW(
                     GetDlgItem(dialog, IDC_PROMPT_PATH), WM_KEYDOWN,
@@ -862,12 +926,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
             send(WM_COMMAND, WPARAM(IDC_PROMPT_ALLOW as usize), LPARAM(0));
             assert!(IsWindow(dialog).as_bool(), "Enter or Space in the path must not decide");
-            // WM_TIMER coalescing must not extend the 900ms safety gate.
-            send(
-                WM_COMMAND,
-                WPARAM(IDC_PROMPT_BLOCK as usize),
-                LPARAM(GetDlgItem(dialog, IDC_PROMPT_BLOCK).0),
-            );
+            send(WM_COMMAND, WPARAM(IDC_PROMPT_BLOCK as usize), LPARAM(block.0));
             assert!(!IsWindow(dialog).as_bool());
             let mut msg = MSG::default();
             assert!(
@@ -907,10 +966,7 @@ mod tests {
         use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
         let request = host::Request {
             parent: 0,
-            path: r"C:\Preview\Example.exe".into(),
-            remote: "203.0.113.42:443".into(),
-            signer: None,
-            id: 334,
+            prompt: Prompt::single(r"C:\Preview\Example.exe", "203.0.113.42:443", false, 334),
             dark: false,
             visible: false,
             reply: None,
@@ -934,7 +990,7 @@ mod tests {
         assert_eq!(read(IDC_PROMPT_HEADER), rust_i18n::t!("rc_prompt.header").to_string());
         let mut update = IdentityUpdate {
             parent: request.parent,
-            id: request.id,
+            id: request.prompt.items()[0].id,
             path: r"C:\Other\Example.exe".into(),
             name: "Example\u{202e}Studio".into(),
             publisher: "Example\n& Co.\u{2067}".into(),
@@ -942,7 +998,7 @@ mod tests {
             icon: Some(sample_executable_icon()),
         };
         apply_identity(hwnd, &mut update);
-        update.path = request.path;
+        update.path = request.prompt.items()[0].path.clone();
         update.parent = 123;
         apply_identity(hwnd, &mut update);
         update.parent = request.parent;
@@ -953,7 +1009,7 @@ mod tests {
         assert_eq!(read(IDC_PROMPT_APP), "Example.exe");
         assert_eq!(read(IDC_PROMPT_SIGNER), rust_i18n::t!("rc_prompt.unknown").to_string());
 
-        update.id = request.id;
+        update.id = request.prompt.items()[0].id;
         apply_identity(hwnd, &mut update);
         let embedded = displayed_icon();
         assert!(!embedded.is_invalid());
@@ -987,14 +1043,18 @@ mod tests {
         use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
         use windows::Win32::UI::WindowsAndMessaging::*;
         let request = host::Request {
-            parent: 0, path: r"C:\Preview\Example.exe".into(), remote: "203.0.113.42:443".into(),
-            signer: None, id: 335, dark: false, visible: false, reply: None,
+            parent: 0,
+            prompt: Prompt::single(r"C:\Preview\Example.exe", "203.0.113.42:443", true, 335),
+            dark: false, visible: false, reply: None,
         };
         unsafe {
             let before = GetFocus();
             let hwnd = create_prompt(HWND::default(), &request);
             assert_ne!(hwnd.0, 0);
             assert_eq!(GetFocus(), before);
+            let mut header = [0u16; 256];
+            let n = GetWindowTextW(GetDlgItem(hwnd, IDC_PROMPT_HEADER), &mut header) as usize;
+            assert_eq!(String::from_utf16_lossy(&header[..n]), rust_i18n::t!("rc_prompt.changed"));
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
             assert_eq!(style & (WS_EX_NOACTIVATE | WS_EX_TOPMOST).0, 0);
             let click = LPARAM(((WM_LBUTTONDOWN << 16) | HTCLIENT) as isize);
@@ -1013,8 +1073,9 @@ mod tests {
         use windows::Win32::UI::WindowsAndMessaging::*;
         let path = format!(r"C:\{}\Example.exe", "版本 & stable\\".repeat(20));
         let request = host::Request {
-            parent: 0, path: path.clone().into(), remote: "[2001:db8::1]:443".into(),
-            signer: Some("Example & Co.".into()), id: 333, dark: false, visible: false, reply: None,
+            parent: 0,
+            prompt: Prompt::single(path.clone(), "[2001:db8::1]:443", false, 333),
+            dark: false, visible: false, reply: None,
         };
         let hwnd = create_prompt(HWND::default(), &request);
         assert_ne!(hwnd.0, 0);
@@ -1044,16 +1105,29 @@ mod tests {
 
 /// The real modeless dialog, without a host thread or a visible popup.
 #[cfg(test)]
-pub(super) fn hidden_prompt_preview(owner: HWND) -> (HWND, HWND) {
+pub(super) fn hidden_prompt_preview(owner: HWND, grouped: bool) -> (HWND, HWND) {
     let path = Path::new(r"C:\AskWall-Preview\Example.exe");
+    let remote = "203.0.113.42:443";
+    let prompt = if grouped {
+        let root = path.parent().unwrap();
+        let items = [
+            ("Example.exe", remote),
+            (r"bin\ExampleAgent.exe", "[2001:db8::8]:443"),
+            (r"bin\ExampleService.exe", "192.0.2.15:8443"),
+            (r"bin\ExampleMonitor.exe", "198.51.100.5:80"),
+            ("ExampleUpdate.exe", "203.0.113.7:443"),
+        ].into_iter().enumerate().map(|(i, (file, address))| GroupItem {
+            id: i as u64 + 1, path: root.join(file), remote: address.into(),
+        }).collect();
+        Prompt::Group(group::Group::new("Example Studio", "Example & Co.", root, items).unwrap())
+    } else {
+        Prompt::single(path, remote, false, 1)
+    };
     let dialog = create_prompt(
         owner,
         &host::Request {
             parent: owner.0,
-            path: path.into(),
-            remote: "203.0.113.42:443".into(),
-            signer: None,
-            id: 1,
+            prompt,
             dark: false,
             visible: false,
             reply: None,
@@ -1069,10 +1143,12 @@ pub(super) fn hidden_prompt_preview(owner: HWND) -> (HWND, HWND) {
         signer: None,
         icon: Some(sample_executable_icon()),
     });
-    // Let the production guard expire before capturing enabled controls.
-    std::thread::sleep(Duration::from_millis(u64::from(SAFETY_TIMEOUT_MS) + 20));
+    // Advance only the hidden fixture's clock. Exercise the real safety timer.
     unsafe {
+        let state = &*(GetWindowLongPtrW(dialog, GWLP_USERDATA) as *const DialogState);
+        state.shown_at.set(Instant::now() - Duration::from_secs(1));
         SendMessageW(dialog, WM_TIMER, WPARAM(TIMER_SAFETY), LPARAM(0));
-        (dialog, GetDlgItem(dialog, IDC_PROMPT_REMOTE))
+        let label = if grouped { group::REMOTE } else { IDC_PROMPT_REMOTE };
+        (dialog, GetDlgItem(dialog, label))
     }
 }

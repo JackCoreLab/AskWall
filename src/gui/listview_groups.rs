@@ -43,9 +43,11 @@ pub const GROUP_APP_SPECIAL: i32 = 3;
 pub const GROUP_APP_ALLOWED: i32 = 4;
 pub const GROUP_APP_MUTED: i32 = 5;
 pub const GROUP_APP_SERVICE_POLICY: i32 = 6;
+pub const GROUP_APP_MIXED: i32 = 7;
+pub const GROUP_APP_MISSING: i32 = 8;
 
 /// The same header set is used for insertion and count refreshes.
-pub(super) const APP_HEADERS: [(i32, &str); 7] = [
+pub(super) const APP_HEADERS: [(i32, &str); 9] = [
     (GROUP_APP_BLOCKED, "group.blocked"),
     (GROUP_APP_MUTED, "group.muted"),
     (GROUP_APP_BLOCKED_SILENT, "group.blocked_silent"),
@@ -53,6 +55,8 @@ pub(super) const APP_HEADERS: [(i32, &str); 7] = [
     (GROUP_APP_TIMER, "group.timer"),
     (GROUP_APP_SPECIAL, "group.special"),
     (GROUP_APP_ALLOWED, "group.allowed"),
+    (GROUP_APP_MIXED, "group.mixed"),
+    (GROUP_APP_MISSING, "group.missing"),
 ];
 
 // Rules tabs (slots 3..=5).
@@ -120,6 +124,11 @@ pub fn enable(lv: HWND) {
 /// call; comctl copies the string out before returning. Returns
 /// the inserted group's index, or `-1` on failure.
 pub fn insert(lv: HWND, group_id: i32, wide_header: &mut [u16]) -> i32 {
+    let initial = if group_id == GROUP_APP_MISSING {
+        LVGS_COLLAPSIBLE | windows::Win32::UI::Controls::LVGS_COLLAPSED
+    } else {
+        LVGS_COLLAPSIBLE
+    };
     let mut group = LVGROUP {
         cbSize: std::mem::size_of::<LVGROUP>() as u32,
         // LVGF_STATE is required for `state` to be applied — without
@@ -131,8 +140,8 @@ pub fn insert(lv: HWND, group_id: i32, wide_header: &mut [u16]) -> i32 {
         // Upstream marks every group LVGS_COLLAPSIBLE so the user
         // can hide buckets they don't care about (e.g. collapsing
         // Blocked when reviewing only Allowed).
-        state: LVGS_COLLAPSIBLE,
-        stateMask: LVGS_COLLAPSIBLE,
+        state: initial,
+        stateMask: initial,
         ..Default::default()
     };
     let res = unsafe {
@@ -187,6 +196,8 @@ mod tests {
             timestamp: 0,
             timer,
             hash: None,
+            update_identity: None,
+            review_change: false,
             comment: None,
         }
     }
