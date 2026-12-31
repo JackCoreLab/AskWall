@@ -1,0 +1,512 @@
+# amwall — 日本語ロケールファイル。
+# en.toml から翻訳。すべての TOML キーと %{variable} プレースホルダーはそのまま保持。
+
+# --- メニューバータイトル ---
+[menu]
+file = "ファイル"
+edit = "編集"
+view = "表示"
+help = "ヘルプ"
+
+# --- ファイルメニュー項目 ---
+[file]
+add_app = "アプリを追加…\tCtrl+O"
+import = "インポート…"
+export = "エクスポート…"
+reload_profile = "プロファイルを再読み込み"
+exit = "終了"
+
+# --- 編集メニュー項目 ---
+[edit]
+purge_unused = "未使用アプリを削除"
+purge_timers = "タイマーを削除"
+clear_log = "ログを消去"
+refresh = "更新\tF5"
+
+# --- 表示メニュー項目 ---
+[theme]
+title = "テーマ"
+system = "システム設定に従う"
+light = "ライト"
+dark = "ダーク"
+
+[view]
+autosize_columns = "列幅を自動調整"
+filenames_only = "短い名前を表示"
+show_search = "検索バーを表示"
+layout_details = "レイアウト：詳細"
+layout_icons = "レイアウト：アイコン"
+layout_tiles = "レイアウト：タイル"
+icon_small = "アイコンサイズ：小"
+icon_large = "アイコンサイズ：大"
+icon_extralarge = "アイコンサイズ：特大"
+font = "フォント…"
+
+[rules]
+allow_windows_update = "Windows Update を許可"
+
+[blocklist]
+disable = "無効"
+allow = "許可"
+block = "ブロック"
+
+# --- ヘルプメニュー項目 ---
+[help]
+check_updates = "更新を確認"
+about = "バージョン情報"
+emergency_reset = "緊急 WFP リセット..."
+
+# --- タブラベル ---
+[tab]
+apps = "アプリ"
+services = "サービス"
+uwp = "ストアアプリ"
+blocklist = "ブロックリスト"
+system_rules = "システムルール"
+user_rules = "カスタムルール"
+connections = "接続"
+packets_log = "ファイアウォールのイベント"
+
+# --- 列ヘッダー ---
+[column]
+publisher = "発行元"
+app_version = "バージョン"
+app_kind = "種類"
+download = "受信"
+upload = "送信"
+loopback_only = "端末内通信"
+name = "名前"
+added = "追加日時"
+path = "パス"
+date = "日付"
+protocol = "プロトコル"
+direction = "方向"
+address_src = "アドレス（送信元）"
+host_src = "ホスト（送信元）"
+port_src = "ポート（送信元）"
+address_dst = "アドレス（宛先）"
+host_dst = "ホスト（宛先）"
+port_dst = "ポート（宛先）"
+state = "状態"
+filter = "フィルター"
+index = "#"
+speed = "通信速度"
+total = "総通信量"
+interface = "ネットワーク インターフェイス"
+
+# --- グループヘッダー ---
+[group]
+blocked = "保留中 · 既定の規則を適用"
+pending = "保留中"
+muted = "未決定 · 通知オフ"
+service_policy = "サービスの規則を適用"
+host_policy = "システムホスト · サービスごとに管理"
+blocked_silent = "ブロック済み · 今後は確認しない"
+timer = "一時的に許可"
+special = "カスタムルールあり"
+allowed = "許可済み"
+saved_block = "保存済み · ブロック"
+saved_allow = "保存済み · 許可"
+saved_services = "保存済み · サービスの規則を適用"
+saved_host_policy = "保存済み · システムホスト（サービスごとに管理）"
+saved_timer = "保存済み · 一時的に許可"
+saved_special = "保存済み · カスタムルール"
+enabled = "有効"
+disabled = "無効"
+
+# --- ツールバーツールチップ ---
+[tooltip]
+enable_filters = "保護をオンにする (Ctrl+T)"
+disable_filters = "保護をオフにする (Ctrl+T)"
+new_rule = "カスタムルールを作成"
+enable_notifications = "通信通知をオンにする"
+disable_notifications = "通信通知をオフにする"
+enable_ui_log = "アプリ内でファイアウォールのイベントを記録"
+refresh = "現在のタブを更新 (F5)"
+open_settings = "設定を開く (Ctrl+P)"
+open_log_file = "ログファイルを開く"
+clear_log = "ログを消去"
+open_releases = "GitHub リリースページを開く"
+
+# --- ツールバーボタンラベル ---
+[toolbar]
+search = "検索 (Ctrl+F)"
+protection_on = "保護オン"
+protection_off = "保護オフ"
+protection_unknown = "保護状態未確認"
+notifications_on = "通信通知オン"
+notifications_off = "通信通知オフ"
+add_app = "アプリを追加"
+new_rule = "新規ルール"
+refresh = "更新"
+settings = "設定"
+
+# --- ステータスバーメッセージ ---
+[status]
+selection_allowed = "選択した %{count} 件の通信を許可しました"
+selection_blocked = "選択した %{count} 件の通信をブロックしました"
+host_connections = "%{name} の接続 · 検索をクリアするとすべて表示"
+host_services = "%{name} を使用するサービス · 検索をクリアするとすべて表示"
+log_disabled = "アプリ内の記録はオフです。「設定 → ログ」で「アプリ内でファイアウォールのイベントを記録」にチェックを入れてください。"
+log_waiting = "新しいファイアウォールのイベントを待っています。ここには今回の起動中に記録したイベントだけが表示されます。"
+log_no_matches = "一致するイベントがありません。別のキーワードを試すか、検索欄を空にしてください。"
+log_unavailable = "ファイアウォールのイベントを受信できません。管理者権限と Windows ファイアウォールのサービスを確認してください。"
+log_file_missing = "ログファイルが見つかりません。「設定 → ログ」でファイルへの記録設定と保存先を確認してください。"
+traffic_hint = "端末内通信を除く"
+filters_enabled = "保護はオンです"
+filters_disabled = "保護はオフです · アプリの通信ルールは無効です"
+filters_unknown = "保護状態を確認できません。管理者として再試行してください。"
+filters_remaining = "AskWall のフィルターが残っています。保護状態を再確認してください。"
+filters_save_failed = "保護状態を保存できませんでした。再起動後に状態が変わる可能性があります。"
+imported_simplewall = "simplewall プロファイルをインポートしました。"
+checking_updates = "更新を確認中..."
+up_to_date = "最新です。"
+update_check_failed = "更新の確認に失敗しました。"
+nothing_to_remove = "プロファイルから削除するものがありません。"
+engine_failed = "WFP エンジンを開けませんでした。"
+uninstall_failed = "フィルターのアンインストールに失敗しました。"
+install_failed = "フィルターのインストールに失敗しました。"
+app_exists = "アプリはすでにプロファイルに存在します。"
+app_added = "アプリを追加しました。"
+rule_added = "ルールを追加しました。"
+rule_updated = "ルールを更新しました。"
+rule_deleted = "ルールを削除しました。"
+autosave_failed = "保存できませんでした。ディスクの空き容量と書き込み権限を確認してください。"
+import_read_error = "インポート失敗：読み取りエラー。"
+import_parse_error = "インポート失敗：解析エラー。"
+imported = "インポートしました。"
+export_write_error = "エクスポート失敗：書き込みエラー。"
+exported = "エクスポートしました。"
+refresh_read_error = "更新失敗：読み取りエラー。"
+refresh_parse_error = "更新失敗：解析エラー。"
+profile_reloaded = "プロファイルを再読み込みしました。"
+view_refreshed = "現在のタブを更新しました。"
+no_unused = "削除する未使用アプリがありません。"
+no_timers = "アクティブなタイマーがありません。"
+log_cleared = "ログを消去しました。"
+font_failed = "フォントの読み込みに失敗しました。元に戻しました。"
+font_updated = "フォントを更新しました。"
+emergency_done = "緊急リセットが完了しました。"
+auto_allowed_one = "Microsoft 署名済みアプリ 1 件を自動許可しました"
+auto_allowed_many = "Microsoft 署名済みアプリ %{count} 件を自動許可しました"
+silenced = "%{name} をブロックしました。今後は確認しません。「アプリ」で変更できます。"
+allowed_count = "%{name} の通信を許可しました"
+connecting = "%{remote} に接続中"
+removed_entries = "プロファイルから %{count} 件のエントリを削除しました。"
+purged_apps = "未使用アプリ %{count} 件を削除しました。"
+cleared_timers = "%{count} 件の一時許可を終了しました"
+skip_uac_enabled = "UAC スキップ：有効。今後、管理者ユーザーの起動時に UAC は表示されません。"
+skip_uac_disabled = "UAC スキップ：無効。今後、管理者操作時に UAC が表示されます。"
+hash_drift_one = "ハッシュ変更：%{name}"
+hash_drift_many = "%{count} 件のアプリでハッシュが変更されました（ログを参照）"
+filters_removed = "%{filters} 件のフィルターを削除し、%{sublayers} 件のサブレイヤーをクリアしました。"
+filters_installed = "%{added} 件のフィルターをインストールし、%{skipped} 件をスキップしました。"
+tray_blocked = "AskWall - ブロック：%{name}"
+policy_pending = "一部の変更が未適用です。再試行しています"
+count = "%{count} 件"
+empty = "項目はありません"
+install_incomplete = "保護は一部のみ有効です。%{failed} 件を適用できませんでした。ルールを確認して再試行してください。"
+local_build = "このローカルビルドには AskWall の更新元が設定されていません。"
+timed_allow = "%{name} の通信を一時的に許可しました"
+review_update = "%{name} が更新されました。通信の許可設定を確認してください。"
+events_unavailable = "パケットログと接続通知を利用できません。AskWall を管理者として実行してください。"
+
+# --- ダイアログタイトル ---
+[dialog]
+update_available = "AskWall - 更新があります"
+check_updates = "AskWall - 更新の確認"
+confirm_bulk_delete = "一括削除の確認"
+admin_required = "管理者権限が必要です"
+delete_rule = "ルールの削除"
+exit = "AskWall を終了しますか？"
+clear_log = "ログの消去"
+confirm_access = "ネットワークアクセスの確認"
+emergency_reset = "緊急 WFP リセット"
+about_title = "AskWall について"
+about_app = "AskWall"
+settings_title = "設定"
+cancel = "キャンセル"
+properties_signed = "AskWall - プロパティ（署名者：%{signer}）"
+
+# --- ダイアログ本文メッセージ ---
+[message]
+update_available_body = "AskWall %{latest} が利用可能です（現在 %{current} を実行中）。\n\nブラウザでリリースページを開きますか？"
+update_uptodate_body = "現在のバージョン：%{current}\n最新バージョン：%{latest}\n\nすでに最新です。"
+update_error_body = "GitHub に接続して更新を確認できませんでした。\n\n考えられる原因：インターネット未接続、ファイアウォールが AskWall の送信 HTTPS をブロック、または GitHub API レート制限（1 時間あたり匿名リクエスト 60 回）。後でもう一度お試しください。"
+admin_required_body = "フィルター管理には管理者権限が必要です。\n\nAskWall を閉じて、管理者権限のターミナルから再起動してください\n（右クリック → \"管理者として実行\"）。"
+delete_rule_confirm = "ルール \"%{name}\" を削除しますか？"
+bulk_delete_confirm = "プロファイルから %{count} 件のエントリを削除しますか？\n\nこの操作は元に戻せません。"
+exit_body = "完全に終了しても、現在の通信規則は引き続き適用されます。"
+exit_plain_body = "AskWall を終了しますか？"
+exit_timer_body = "一時許可は期限を過ぎても、次に AskWall を起動するまで続く場合があります。"
+exit_timer_saved = "期限がまだ切れていない一時許可の設定があります。"
+exit_alerts = "完全に終了すると、初回接続時の通知は表示されなくなります。"
+exit_unknown = "保護状態を確認できませんでした。現在の通信規則が引き続き適用される可能性があります。"
+stay_tray = "トレイに残す"
+exit_fully = "完全に終了"
+clear_log_body = "ログを消去しますか？アプリ内のイベントとログファイルの内容が消去されます。この操作は元に戻せません。"
+clear_error_log_body = "エラーログを消去しますか？この操作は元に戻せません。"
+log_location = "AskWall のデータフォルダー内の .log ファイルを選択してください。\n%{path}"
+viewer_location = "Windows または Program Files フォルダー内のビューアー（.exe）を選択してください。"
+emergency_reset_body = "緊急リセットは以下を実行します：\n\n• AskWall がインストールしたすべての WFP フィルターを削除\n• アプリプロファイルとユーザールールリストを空にする\n• フィルター有効を解除\n\nAskWall が識別できないものをブロックしていて、OS デフォルトのネットワーク動作に戻す必要がある場合に使用してください。変更は即時に適用されます。続行しますか？"
+allow_host = "システムホストプロセス %{name} 全体の通信を許可しますか？このプロセスを使用する複数のサービスに影響する可能性があります。"
+allow_selection = "選択した %{count} 件すべての通信を許可しますか？"
+includes_hosts = "システムホストプロセスが %{count} 件含まれています。これらを使用する複数のサービスに影響する可能性があります。"
+blocked_notification = "ブロック：%{app}"
+elevate_offer_body = "保護の管理、ネットワークイベントの受信、接続確認の表示には管理者権限が必要です。\n\n今すぐ AskWall を管理者として再起動しますか？"
+filter_update_failed = "ポリシーを適用できませんでした。保護の状態と未適用の変更を確認してください。"
+
+# --- コンテキストメニュー ---
+[context]
+host_connections = "このホストプロセスの接続を表示"
+host_services = "関連するサービスを表示"
+host_allow = "ホストプロセス全体の通信を許可"
+host_block = "ホストプロセス全体をブロック（サービス規則は引き続き適用）"
+host_allow_for = "ホストプロセス全体の通信を一時的に許可"
+host_selection = "選択項目にシステムホストプロセス全体が含まれます"
+allow_selection = "選択した %{count} 件の通信を許可"
+block_selection = "選択した %{count} 件の通信をブロック"
+allow = "許可"
+block = "ブロック"
+copy_details = "詳細をコピー"
+properties = "プロパティ\tEnter"
+remove_from_profile = "プロファイルから削除\tDel"
+explore = "フォルダーを開く\tCtrl+E"
+copy = "名前をコピー\tCtrl+C"
+allow_for = "一時的に許可…"
+disable_notifications = "通知をオフにする"
+prevent_removal = "削除を禁止"
+add = "追加…"
+edit = "編集…\tEnter"
+delete = "削除\tDel"
+check = "チェックを入れる"
+uncheck = "チェックを外す"
+select_all = "すべて選択\tCtrl+A"
+copy_row = "コピー\tCtrl+C"
+copy_value = "「%{value}」をコピー"
+show_in_list = "一覧に表示\tEnter"
+create_rule = "ルールを作成…"
+close_connection = "接続を閉じる"
+clear_log = "ログを消去\tCtrl+X"
+rules_submenu = "ルール"
+apply_rule = "このアプリに「%{name}」を適用"
+rules_empty = "ルールはありません"
+disable_timer = "タイマーを停止"
+
+# --- トレイメニュー ---
+[tray]
+show = "AskWall を表示"
+enable_filters = "保護をオン"
+disable_filters = "保護をオフ"
+check_protection = "保護状態を確認"
+settings = "設定..."
+exit = "AskWall を終了"
+notifications_title = "通信通知"
+logging_title = "ファイアウォールのログ"
+error_log_title = "エラーログ"
+log_show = "ログを表示"
+log_clear = "ログを消去"
+about = "バージョン情報"
+
+# --- 初回起動ウィザード ---
+[wizard]
+title = "AskWall へようこそ"
+subtitle = "simplewall の設定をインポートしますか？"
+import_btn = "インポート"
+start_fresh_btn = "新規で開始"
+body = """AskWall が既存の simplewall プロファイルを検出しました。
+
+• 場所：%{path}
+• ルールが設定されたアプリ：%{apps} 件
+• カスタムルール：%{rules} 件
+
+インポートすると、AskWall 用に設定を別に保存します。元のファイルと simplewall の既存のフィルターは変更されません。保護をオンにする前に、両方のルールが競合しないか確認してください。
+
+後から「ファイル」→「インポート」でも読み込めます。"""
+
+# --- 設定の分類 ---
+[settings_tab]
+general = "全般"
+appearance = "外観"
+rules = "通信ルール"
+blocklist = "ブロックリスト"
+notifications = "通知"
+logging = "ログ"
+
+# --- ルールエディタータブ ---
+[rule_editor]
+general = "全般"
+rule = "ルール"
+apps = "アプリ"
+title = "ルールの編集"
+enable = "ルールを有効にする"
+family = "IP バージョン（ポートのみ指定時）"
+action = "操作"
+remote = "リモート"
+local = "ローカル"
+add = "追加"
+edit = "編集"
+delete = "削除"
+entry = "項目"
+address_hint = "両方のリストが空の場合、すべてのアドレスとポートに適用されます。"
+apps_hint = "アプリを選択しない場合、すべてのアプリに適用されます。"
+examples = "入力例"
+ip_address = "IP アドレス"
+cidr = "CIDR ブロック"
+ip_range = "IP アドレスの範囲"
+port = "ポート"
+ipv6_port = "ポート付き IPv6 アドレス"
+multiple = "複数の項目は半角セミコロンで区切ります"
+
+# --- プロトコルラベル ---
+[protocol]
+any = "すべて"
+tcp = "TCP"
+udp = "UDP"
+icmp = "ICMP"
+icmpv4 = "ICMPv4"
+icmpv6 = "ICMPv6"
+
+# --- アドレスファミリラベル ---
+[version]
+any = "すべて"
+ipv4 = "IPv4"
+ipv6 = "IPv6"
+
+# --- 方向ラベル ---
+[direction]
+outbound = "送信"
+inbound = "受信"
+both = "双方向"
+other = "その他"
+
+# --- アクションラベル ---
+[action]
+allow = "許可"
+block = "ブロック"
+permit = "許可する"
+
+# --- 設定ページ：全般 ---
+[rc_general]
+group_config = "全般設定"
+always_on_top = "常に手前に表示"
+load_on_startup = "サインイン時に起動する"
+start_minimized = "最小化して起動する"
+skip_uac = "「ユーザーアカウント制御」プロンプト警告をスキップ"
+group_language = "言語"
+select_language = "言語を選択："
+system_language = "システムの言語を使用"
+
+# --- 設定ページ：インターフェース ---
+[rc_interface]
+group_confirm = "確認"
+confirm_exit = "終了時に確認ダイアログを表示"
+confirm_exit_timer = "タイマー動作中の終了時に確認ダイアログを表示"
+confirm_log_clear = "ログファイル消去時に確認"
+group_tray = "トレイアイコン"
+tray_single_click = "トレイアイコンのシングルクリックで開く"
+
+# --- 設定ページ：ハイライト ---
+[rc_highlight]
+group = "ハイライト"
+hint = "項目をダブルクリックして変更します。"
+invalid = "無効（ファイルが見つからないかフィルターに問題あり）"
+special = "カスタムルール"
+signed = "署名済みアプリ"
+pico = "Pico アプリ"
+system = "システムアプリ"
+connection = "ネットワーク接続あり"
+undelete = "削除を禁止"
+
+# --- 設定ページ：ルール ---
+[rc_rules]
+group_connections = "接続"
+block_outbound = "既定で送信接続をブロックする"
+block_inbound = "既定で受信接続をブロックする"
+allow_loopback = "この PC 内の通信（ループバック）を許可する"
+allow_6to4 = "IPv6 トンネル（6to4）と近隣探索を許可する"
+group_security = "セキュリティ"
+stealth_mode = "ポートスキャンを防止（ステルスモード）"
+boottime_filters = "ブートタイムフィルターを有効にする"
+group_advanced = "詳細"
+check_signatures = "アプリのデジタル署名を確認"
+use_hashes = "ファイルハッシュでアプリを識別"
+resolve_addresses = "ネットワークアドレスを解決"
+
+# --- 設定ページ：ブロックリスト ---
+[rc_blocklist]
+group_spy = "Microsoft スパイウェアとテレメトリ"
+group_update = "Microsoft Update"
+group_apps = "Microsoft アプリケーション"
+
+# --- 設定ページ：通知 ---
+[rc_notifications]
+group = "通知"
+enable = "通信通知"
+sound = "通知音を有効にする"
+fullscreen = "全画面表示中は通知しない"
+on_tray = "トレイに通知ウィンドウを表示"
+hint = "アプリの初回接続時に一度だけ通知します。\n閉じた後は「アプリ → 保留中」で設定できます。"
+
+# --- 設定ページ：ログ記録 ---
+[rc_logging]
+group_log = "ファイルへの記録"
+enable = "ファイアウォールのイベントをファイルに記録"
+max_size = "最大ログサイズ (kB)："
+group_viewer = "ログビューアー"
+group_ui = "アプリ内の記録"
+
+# --- 設定ページ：除外 ---
+[rc_exclude]
+group_notif = "通知しない項目"
+blocklist = "ブロックリスト"
+user_rules = "カスタムルール"
+group_log = "ログファイルに記録しない項目"
+stealth = "ステルスモードでブロックしたイベント"
+allowed = "許可された接続"
+
+# --- アプリプロパティダイアログ ---
+[rc_properties]
+host_settings = "通信設定（ホストプロセス全体に適用）"
+title = "アプリのプロパティ"
+path = "パス："
+comment = "コメント："
+group_settings = "設定："
+enabled = "ネットワーク通信を許可"
+silent = "このアプリの通知をオフにする"
+save = "保存"
+close = "閉じる"
+
+# --- プロファイルのエラー ---
+[error]
+profile_load = "プロファイルを読み込めないため、起動を中止しました。元のファイルは変更されていません。ファイルを確認するか、.bak バックアップから復元してください。"
+profile_encrypted = "暗号化されたプロファイルはインポートできません。元のファイルは変更されていません。当面は元のアプリをお使いください。"
+profile_import = "インポートできませんでした。ファイル形式、ルール名、書き込み権限を確認してください。元のファイルは変更されていません。"
+save_failed = "保存できませんでした。%{reason}"
+
+# --- 接続プロンプトダイアログ ---
+[rc_prompt]
+path = "パス"
+publisher = "発行元"
+remote = "接続先"
+app = "アプリ"
+verified = "署名確認済み"
+unverified = "未確認"
+unknown = "不明"
+title = "AskWall · 接続リクエスト"
+header = "このアプリの通信を許可しますか？"
+question = "選択は保存され、後で「アプリ」で変更できます。"
+allow = "通信を許可"
+block = "通信を拒否"
+
+# --- ルールエディターダイアログ ---
+[rc_editor]
+add_rule_title = "ルール入力"
+save = "保存"
+close = "閉じる"
+
+# --- ファイルダイアログフィルター ---
+[filter]
+xml_profile = "XML プロファイル (*.xml)"
+all_files = "すべてのファイル (*.*)"
+executable = "実行ファイル (*.exe)"

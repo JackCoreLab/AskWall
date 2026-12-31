@@ -1,0 +1,512 @@
+# amwall — 한국어 로케일 파일.
+# en.toml에서 번역. 모든 TOML 키와 %{variable} 자리 표시자는 그대로 유지.
+
+# --- 메뉴 모음 제목 ---
+[menu]
+file = "파일"
+edit = "편집"
+view = "보기"
+help = "도움말"
+
+# --- 파일 메뉴 항목 ---
+[file]
+add_app = "앱 추가…\tCtrl+O"
+import = "가져오기…"
+export = "내보내기…"
+reload_profile = "프로필 다시 로드"
+exit = "종료"
+
+# --- 편집 메뉴 항목 ---
+[edit]
+purge_unused = "미사용 앱 제거"
+purge_timers = "타이머 제거"
+clear_log = "로그 지우기"
+refresh = "새로 고침\tF5"
+
+# --- 보기 메뉴 항목 ---
+[theme]
+title = "테마"
+system = "시스템 설정 사용"
+light = "라이트"
+dark = "다크"
+
+[view]
+autosize_columns = "열 너비 자동 조정"
+filenames_only = "짧은 이름 표시"
+show_search = "검색 표시줄 표시"
+layout_details = "레이아웃: 자세히"
+layout_icons = "레이아웃: 아이콘"
+layout_tiles = "레이아웃: 타일"
+icon_small = "아이콘 크기: 작게"
+icon_large = "아이콘 크기: 크게"
+icon_extralarge = "아이콘 크기: 매우 크게"
+font = "글꼴…"
+
+[rules]
+allow_windows_update = "Windows Update 허용"
+
+[blocklist]
+disable = "비활성화"
+allow = "허용"
+block = "차단"
+
+# --- 도움말 메뉴 항목 ---
+[help]
+check_updates = "업데이트 확인"
+about = "정보"
+emergency_reset = "긴급 WFP 초기화..."
+
+# --- 탭 레이블 ---
+[tab]
+apps = "앱"
+services = "서비스"
+uwp = "스토어 앱"
+blocklist = "차단 목록"
+system_rules = "시스템 규칙"
+user_rules = "사용자 지정 규칙"
+connections = "연결"
+packets_log = "방화벽 이벤트"
+
+# --- 열 머리글 ---
+[column]
+publisher = "게시자"
+app_version = "버전"
+app_kind = "유형"
+download = "다운로드"
+upload = "업로드"
+loopback_only = "기기 내 통신"
+name = "이름"
+added = "추가됨"
+path = "경로"
+date = "날짜"
+protocol = "프로토콜"
+direction = "방향"
+address_src = "주소 (출발지)"
+host_src = "호스트 (출발지)"
+port_src = "포트 (출발지)"
+address_dst = "주소 (목적지)"
+host_dst = "호스트 (목적지)"
+port_dst = "포트 (목적지)"
+state = "상태"
+filter = "필터"
+index = "#"
+speed = "속도"
+total = "총사용량"
+interface = "네트워크 인터페이스"
+
+# --- 그룹 머리글 ---
+[group]
+blocked = "결정 대기 중 · 기본 규칙 적용"
+pending = "결정 대기 중"
+muted = "미결정 · 알림 끔"
+service_policy = "서비스 규칙 적용"
+host_policy = "시스템 호스트 · 서비스별 관리"
+blocked_silent = "차단됨 · 다시 묻지 않음"
+timer = "임시 허용"
+special = "사용자 지정 규칙 적용"
+allowed = "허용됨"
+saved_block = "저장됨 · 차단"
+saved_allow = "저장됨 · 허용"
+saved_services = "저장됨 · 서비스 규칙 적용"
+saved_host_policy = "저장됨 · 시스템 호스트(서비스별 관리)"
+saved_timer = "저장됨 · 임시 허용"
+saved_special = "저장됨 · 사용자 지정 규칙"
+enabled = "활성화됨"
+disabled = "비활성화됨"
+
+# --- 도구 모음 도구 설명 ---
+[tooltip]
+enable_filters = "보호 켜기 (Ctrl+T)"
+disable_filters = "보호 끄기 (Ctrl+T)"
+new_rule = "사용자 지정 규칙 만들기"
+enable_notifications = "연결 알림 켜기"
+disable_notifications = "연결 알림 끄기"
+enable_ui_log = "앱에서 방화벽 이벤트 기록"
+refresh = "현재 탭 새로 고침 (F5)"
+open_settings = "설정 열기 (Ctrl+P)"
+open_log_file = "로그 파일 열기"
+clear_log = "로그 지우기"
+open_releases = "GitHub 릴리스 페이지 열기"
+
+# --- 도구 모음 버튼 레이블 ---
+[toolbar]
+search = "검색 (Ctrl+F)"
+protection_on = "보호 켜짐"
+protection_off = "보호 꺼짐"
+protection_unknown = "보호 상태 미확인"
+notifications_on = "연결 알림 켜짐"
+notifications_off = "연결 알림 꺼짐"
+add_app = "앱 추가"
+new_rule = "새 규칙"
+refresh = "새로 고침"
+settings = "설정"
+
+# --- 상태 표시줄 메시지 ---
+[status]
+selection_allowed = "선택한 항목 %{count}개의 네트워크 연결을 허용했습니다"
+selection_blocked = "선택한 항목 %{count}개의 네트워크 연결을 차단했습니다"
+host_connections = "%{name}의 연결 · 검색어를 지우면 모두 표시됩니다"
+host_services = "%{name}을(를) 사용하는 서비스 · 검색어를 지우면 모두 표시됩니다"
+log_disabled = "앱 내 기록이 꺼져 있습니다. 설정 → 로그에서 “앱에서 방화벽 이벤트 기록”을 선택하세요."
+log_waiting = "새 방화벽 이벤트를 기다리는 중입니다. 이번 실행 중에 기록된 이벤트만 표시됩니다."
+log_no_matches = "일치하는 이벤트가 없습니다. 다른 키워드로 검색하거나 검색어를 지우세요."
+log_unavailable = "방화벽 이벤트를 받을 수 없습니다. 관리자 권한과 Windows 방화벽 서비스를 확인하세요."
+log_file_missing = "로그 파일을 찾을 수 없습니다. 설정 → 로그에서 파일 기록 설정과 저장 경로를 확인하세요."
+traffic_hint = "기기 내 통신 제외"
+filters_enabled = "보호 켜짐"
+filters_disabled = "보호 꺼짐 · 앱 연결 규칙이 적용되지 않음"
+filters_unknown = "보호 상태를 확인할 수 없습니다. 관리자 권한으로 다시 시도하세요."
+filters_remaining = "AskWall 필터가 남아 있습니다. 보호 상태를 다시 확인하세요."
+filters_save_failed = "보호 상태를 저장하지 못했습니다. 다시 시작하면 상태가 달라질 수 있습니다."
+imported_simplewall = "simplewall 프로필을 가져왔습니다."
+checking_updates = "업데이트 확인 중..."
+up_to_date = "최신 상태입니다."
+update_check_failed = "업데이트 확인에 실패했습니다."
+nothing_to_remove = "프로필에서 제거할 항목이 없습니다."
+engine_failed = "WFP 엔진을 열 수 없습니다."
+uninstall_failed = "필터 제거에 실패했습니다."
+install_failed = "필터 설치에 실패했습니다."
+app_exists = "앱이 이미 프로필에 있습니다."
+app_added = "앱이 추가되었습니다."
+rule_added = "규칙이 추가되었습니다."
+rule_updated = "규칙이 업데이트되었습니다."
+rule_deleted = "규칙이 삭제되었습니다."
+autosave_failed = "저장하지 못했습니다. 디스크 여유 공간과 쓰기 권한을 확인하세요."
+import_read_error = "가져오기 실패: 읽기 오류."
+import_parse_error = "가져오기 실패: 구문 분석 오류."
+imported = "가져왔습니다."
+export_write_error = "내보내기 실패: 쓰기 오류."
+exported = "내보냈습니다."
+refresh_read_error = "새로 고침 실패: 읽기 오류."
+refresh_parse_error = "새로 고침 실패: 구문 분석 오류."
+profile_reloaded = "프로필을 다시 로드했습니다."
+view_refreshed = "현재 탭을 새로 고쳤습니다."
+no_unused = "제거할 미사용 앱이 없습니다."
+no_timers = "활성 타이머가 없습니다."
+log_cleared = "로그를 지웠습니다."
+font_failed = "글꼴 로드에 실패하여 되돌렸습니다."
+font_updated = "글꼴이 업데이트되었습니다."
+emergency_done = "긴급 초기화가 완료되었습니다."
+auto_allowed_one = "Microsoft 서명 앱 1개를 자동 허용했습니다"
+auto_allowed_many = "Microsoft 서명 앱 %{count}개를 자동 허용했습니다"
+silenced = "%{name} 연결을 차단했습니다. 다시 묻지 않으며 ‘앱’에서 변경할 수 있습니다."
+allowed_count = "%{name} 연결을 허용했습니다"
+connecting = "%{remote}에 연결 중"
+removed_entries = "프로필에서 %{count}개 항목을 제거했습니다."
+purged_apps = "미사용 앱 %{count}개를 제거했습니다."
+cleared_timers = "임시 허용 %{count}건을 종료했습니다"
+skip_uac_enabled = "UAC 건너뛰기: 활성화됨. 향후 관리자 사용자의 실행 시 UAC가 표시되지 않습니다."
+skip_uac_disabled = "UAC 건너뛰기: 비활성화됨. 향후 관리자 작업 시 UAC가 표시됩니다."
+hash_drift_one = "해시 변경: %{name}"
+hash_drift_many = "%{count}개 앱에서 해시가 변경되었습니다 (로그 참조)"
+filters_removed = "%{filters}개 필터를 제거하고 %{sublayers}개 하위 계층을 지웠습니다."
+filters_installed = "%{added}개 필터를 설치하고 %{skipped}개를 건너뛰었습니다."
+tray_blocked = "AskWall - 차단됨: %{name}"
+policy_pending = "일부 변경 사항이 적용되지 않아 다시 시도 중입니다"
+count = "총 %{count}개"
+empty = "항목 없음"
+install_incomplete = "보호가 일부만 적용되었습니다. %{failed}개 항목을 적용하지 못했습니다. 규칙을 확인하고 다시 시도하세요."
+local_build = "이 로컬 빌드에는 AskWall 업데이트 원본이 설정되어 있지 않습니다."
+timed_allow = "%{name}의 네트워크 연결을 임시로 허용했습니다"
+review_update = "%{name} 앱이 업데이트되었습니다. 네트워크 권한을 확인하세요."
+events_unavailable = "패킷 로그와 연결 알림을 사용할 수 없습니다. AskWall을 관리자 권한으로 실행하세요."
+
+# --- 대화 상자 제목 ---
+[dialog]
+update_available = "AskWall - 업데이트 사용 가능"
+check_updates = "AskWall - 업데이트 확인"
+confirm_bulk_delete = "일괄 삭제 확인"
+admin_required = "관리자 권한 필요"
+delete_rule = "규칙 삭제"
+exit = "AskWall을 종료하시겠습니까?"
+clear_log = "로그 지우기"
+confirm_access = "네트워크 액세스 확인"
+emergency_reset = "긴급 WFP 초기화"
+about_title = "AskWall 정보"
+about_app = "AskWall"
+settings_title = "설정"
+cancel = "취소"
+properties_signed = "AskWall - 속성 (서명자: %{signer})"
+
+# --- 대화 상자 본문 메시지 ---
+[message]
+update_available_body = "AskWall %{latest}을(를) 사용할 수 있습니다 (현재 %{current} 실행 중).\n\n브라우저에서 릴리스 페이지를 여시겠습니까?"
+update_uptodate_body = "현재 버전: %{current}\n최신 버전: %{latest}\n\n이미 최신 상태입니다."
+update_error_body = "GitHub에 연결하여 업데이트를 확인할 수 없습니다.\n\n가능한 원인: 인터넷 연결 없음, 방화벽이 AskWall의 아웃바운드 HTTPS를 차단, 또는 GitHub API 속도 제한 (시간당 익명 요청 60회). 나중에 다시 시도하세요."
+admin_required_body = "필터 관리에는 관리자 권한이 필요합니다.\n\nAskWall을 닫고 관리자 권한 터미널에서 다시 실행하세요\n(마우스 오른쪽 버튼 → \"관리자 권한으로 실행\")."
+delete_rule_confirm = "규칙 \"%{name}\"을(를) 삭제하시겠습니까?"
+bulk_delete_confirm = "프로필에서 %{count}개 항목을 제거하시겠습니까?\n\n이 작업은 되돌릴 수 없습니다."
+exit_body = "완전히 종료해도 기존 네트워크 규칙은 계속 적용됩니다."
+exit_plain_body = "AskWall을 종료하시겠습니까?"
+exit_timer_body = "임시 허용 기한이 지나도 AskWall을 다시 시작할 때까지 허용 상태가 유지될 수 있습니다."
+exit_timer_saved = "저장된 임시 허용 설정 중 아직 기한이 지나지 않은 항목이 있습니다."
+exit_alerts = "완전히 종료하면 첫 연결 알림이 표시되지 않습니다."
+exit_unknown = "보호 상태를 확인하지 못했습니다. 기존 네트워크 규칙이 계속 적용될 수 있습니다."
+stay_tray = "트레이에 유지"
+exit_fully = "완전히 종료"
+clear_log_body = "로그를 지우시겠습니까? 앱에 표시된 이벤트와 로그 파일의 내용이 모두 지워집니다. 이 작업은 되돌릴 수 없습니다."
+clear_error_log_body = "오류 로그를 지울까요? 이 작업은 되돌릴 수 없습니다."
+log_location = "AskWall 데이터 폴더에 있는 .log 파일을 선택하세요.\n%{path}"
+viewer_location = "Windows 또는 Program Files 폴더에서 뷰어 프로그램(.exe)을 선택하세요."
+emergency_reset_body = "긴급 초기화는 다음을 수행합니다:\n\n• AskWall이 설치한 모든 WFP 필터 제거\n• 앱 프로필 및 사용자 규칙 목록 비우기\n• 필터 활성화 해제\n\nAskWall이 식별할 수 없는 것을 차단하고 있어 OS 기본 네트워크 동작을 복원해야 할 때 사용하세요. 변경 사항은 즉시 적용됩니다. 계속하시겠습니까?"
+allow_host = "시스템 호스트 프로세스 %{name} 전체의 네트워크 연결을 허용하시겠습니까? 이 프로세스를 사용하는 여러 서비스에 영향을 줄 수 있습니다."
+allow_selection = "선택한 항목 %{count}개 모두의 네트워크 연결을 허용하시겠습니까?"
+includes_hosts = "시스템 호스트 프로세스 %{count}개가 포함되어 있습니다. 이 프로세스를 사용하는 여러 서비스에 영향을 줄 수 있습니다."
+blocked_notification = "차단됨: %{app}"
+elevate_offer_body = "보호 설정을 관리하고 네트워크 이벤트를 수신하며 연결 요청을 표시하려면 관리자 권한이 필요합니다.\n\n지금 AskWall을 관리자 권한으로 다시 시작하시겠습니까?"
+filter_update_failed = "정책을 적용하지 못했습니다. 보호 상태와 적용되지 않은 변경 사항을 확인하세요."
+
+# --- 컨텍스트 메뉴 ---
+[context]
+host_connections = "이 호스트 프로세스의 연결 보기"
+host_services = "관련 서비스 보기"
+host_allow = "호스트 프로세스 전체의 네트워크 연결 허용"
+host_block = "호스트 프로세스 전체 차단(서비스 규칙은 계속 적용)"
+host_allow_for = "호스트 프로세스 전체의 네트워크 연결 임시 허용"
+host_selection = "선택 항목에 시스템 호스트 프로세스 전체가 포함됩니다"
+allow_selection = "선택한 항목 %{count}개의 네트워크 연결 허용"
+block_selection = "선택한 항목 %{count}개의 네트워크 연결 차단"
+allow = "허용"
+block = "차단"
+copy_details = "세부 정보 복사"
+properties = "속성\tEnter"
+remove_from_profile = "프로필에서 제거\tDel"
+explore = "폴더 열기\tCtrl+E"
+copy = "이름 복사\tCtrl+C"
+allow_for = "임시 허용…"
+disable_notifications = "알림 끄기"
+prevent_removal = "삭제 방지"
+add = "추가…"
+edit = "편집…\tEnter"
+delete = "삭제\tDel"
+check = "선택"
+uncheck = "선택 해제"
+select_all = "모두 선택\tCtrl+A"
+copy_row = "복사\tCtrl+C"
+copy_value = "‘%{value}’ 복사"
+show_in_list = "목록에 표시\tEnter"
+create_rule = "규칙 만들기…"
+close_connection = "연결 종료"
+clear_log = "로그 지우기\tCtrl+X"
+rules_submenu = "규칙"
+apply_rule = "이 앱에 ‘%{name}’ 적용"
+rules_empty = "규칙 없음"
+disable_timer = "타이머 끄기"
+
+# --- 트레이 메뉴 ---
+[tray]
+show = "AskWall 표시"
+enable_filters = "보호 켜기"
+disable_filters = "보호 끄기"
+check_protection = "보호 상태 확인"
+settings = "설정..."
+exit = "AskWall 종료"
+notifications_title = "연결 알림"
+logging_title = "방화벽 로그"
+error_log_title = "오류 로그"
+log_show = "로그 보기"
+log_clear = "로그 지우기"
+about = "정보"
+
+# --- 첫 실행 마법사 ---
+[wizard]
+title = "AskWall에 오신 것을 환영합니다"
+subtitle = "simplewall 설정을 가져오시겠습니까?"
+import_btn = "가져오기"
+start_fresh_btn = "새로 시작"
+body = """AskWall에서 기존 simplewall 프로필을 찾았습니다.
+
+• 경로: %{path}
+• 규칙이 설정된 앱 %{apps}개
+• 사용자 지정 규칙 %{rules}개
+
+가져온 설정은 AskWall 프로필에 별도로 저장됩니다. 원본 파일과 simplewall의 기존 필터는 변경되지 않습니다. 보호를 켜기 전에 두 프로그램의 규칙이 충돌하지 않는지 확인하세요.
+
+나중에 ‘파일’ 메뉴의 ‘가져오기’를 선택해도 됩니다."""
+
+# --- 설정 범주 ---
+[settings_tab]
+general = "일반"
+appearance = "모양"
+rules = "네트워크 규칙"
+blocklist = "차단 목록"
+notifications = "알림"
+logging = "로그"
+
+# --- 규칙 편집기 탭 ---
+[rule_editor]
+general = "일반"
+rule = "규칙"
+apps = "앱"
+title = "규칙 편집"
+enable = "규칙 사용"
+family = "IP 버전(포트만 지정할 때)"
+action = "동작"
+remote = "원격"
+local = "로컬"
+add = "추가"
+edit = "편집"
+delete = "삭제"
+entry = "항목"
+address_hint = "두 목록을 모두 비워 두면 모든 주소와 포트에 규칙이 적용됩니다."
+apps_hint = "앱을 선택하지 않으면 모든 앱에 규칙이 적용됩니다."
+examples = "예시"
+ip_address = "IP 주소"
+cidr = "CIDR 블록"
+ip_range = "IP 주소 범위"
+port = "포트"
+ipv6_port = "IPv6 주소와 포트"
+multiple = "여러 항목은 세미콜론으로 구분"
+
+# --- 프로토콜 레이블 ---
+[protocol]
+any = "모두"
+tcp = "TCP"
+udp = "UDP"
+icmp = "ICMP"
+icmpv4 = "ICMPv4"
+icmpv6 = "ICMPv6"
+
+# --- 주소 체계 레이블 ---
+[version]
+any = "모두"
+ipv4 = "IPv4"
+ipv6 = "IPv6"
+
+# --- 방향 레이블 ---
+[direction]
+outbound = "아웃바운드"
+inbound = "인바운드"
+both = "양방향"
+other = "기타"
+
+# --- 동작 레이블 ---
+[action]
+allow = "허용"
+block = "차단"
+permit = "승인"
+
+# --- 설정 페이지: 일반 ---
+[rc_general]
+group_config = "일반 설정"
+always_on_top = "항상 위에 표시"
+load_on_startup = "로그인 시 시작"
+start_minimized = "최소화 상태로 시작"
+skip_uac = "\"사용자 계정 컨트롤\" 프롬프트 경고 건너뛰기"
+group_language = "언어"
+select_language = "언어 선택:"
+system_language = "시스템 언어 사용"
+
+# --- 설정 페이지: 인터페이스 ---
+[rc_interface]
+group_confirm = "확인"
+confirm_exit = "종료 시 확인 대화 상자 표시"
+confirm_exit_timer = "타이머 활성 시 종료 확인 대화 상자 표시"
+confirm_log_clear = "로그 파일 지우기 시 확인"
+group_tray = "트레이 아이콘"
+tray_single_click = "트레이 아이콘 한 번 클릭으로 열기"
+
+# --- 설정 페이지: 강조 표시 ---
+[rc_highlight]
+group = "강조 표시"
+hint = "항목을 두 번 클릭하여 변경합니다."
+invalid = "유효하지 않음(파일 없음 또는 필터 오류)"
+special = "사용자 지정 규칙"
+signed = "서명된 앱"
+pico = "Pico 앱"
+system = "시스템 앱"
+connection = "네트워크에 연결됨"
+undelete = "삭제 방지"
+
+# --- 설정 페이지: 규칙 ---
+[rc_rules]
+group_connections = "연결"
+block_outbound = "기본적으로 아웃바운드 연결 차단"
+block_inbound = "기본적으로 인바운드 연결 차단"
+allow_loopback = "이 PC 내 통신(루프백) 허용"
+allow_6to4 = "IPv6 터널링(6to4) 및 이웃 검색 허용"
+group_security = "보안"
+stealth_mode = "포트 스캔 방지 (스텔스 모드)"
+boottime_filters = "부팅 시 필터 활성화"
+group_advanced = "고급"
+check_signatures = "앱의 디지털 서명 확인"
+use_hashes = "파일 해시로 앱 식별"
+resolve_addresses = "네트워크 주소 확인"
+
+# --- 설정 페이지: 차단 목록 ---
+[rc_blocklist]
+group_spy = "Microsoft 스파이웨어 및 원격 측정"
+group_update = "Microsoft Update"
+group_apps = "Microsoft 응용 프로그램"
+
+# --- 설정 페이지: 알림 ---
+[rc_notifications]
+group = "알림"
+enable = "연결 알림"
+sound = "알림 소리 활성화"
+fullscreen = "전체 화면에서는 알림 끄기"
+on_tray = "트레이에 알림 창 표시"
+hint = "앱이 처음 연결을 시도할 때 한 번만 알립니다.\n창을 닫으면 ‘앱 → 결정 대기 중’에서 결정할 수 있습니다."
+
+# --- 설정 페이지: 로그 기록 ---
+[rc_logging]
+group_log = "파일 기록"
+enable = "방화벽 이벤트를 파일에 저장"
+max_size = "최대 로그 크기 (kB):"
+group_viewer = "로그 뷰어"
+group_ui = "앱 내 기록"
+
+# --- 설정 페이지: 제외 ---
+[rc_exclude]
+group_notif = "알림에서 제외"
+blocklist = "차단 목록"
+user_rules = "사용자 지정 규칙"
+group_log = "로그 파일에서 제외"
+stealth = "스텔스 모드에서 차단된 이벤트"
+allowed = "허용된 연결"
+
+# --- 앱 속성 대화 상자 ---
+[rc_properties]
+host_settings = "네트워크 설정(호스트 프로세스 전체에 적용)"
+title = "앱 속성"
+path = "경로:"
+comment = "설명:"
+group_settings = "설정:"
+enabled = "네트워크 연결 허용"
+silent = "이 앱의 알림 끄기"
+save = "저장"
+close = "닫기"
+
+# --- 프로필 오류 ---
+[error]
+profile_load = "프로필을 읽을 수 없어 시작을 중단했습니다. 원본 파일은 변경되지 않았습니다. 파일을 확인하거나 .bak 백업에서 복원하세요."
+profile_encrypted = "암호화된 프로필을 가져오지 않았습니다. 원본 파일은 변경되지 않았습니다. 당분간 기존 앱을 계속 사용하세요."
+profile_import = "가져오지 못했습니다. 파일 형식, 규칙 이름, 쓰기 권한을 확인하세요. 원본 파일은 변경되지 않았습니다."
+save_failed = "저장하지 못했습니다. %{reason}"
+
+# --- 연결 프롬프트 대화 상자 ---
+[rc_prompt]
+path = "경로"
+publisher = "게시자"
+remote = "원격 주소"
+app = "앱"
+verified = "서명 확인됨"
+unverified = "미확인"
+unknown = "알 수 없음"
+title = "AskWall · 연결 요청"
+header = "이 앱의 네트워크 연결을 허용하시겠습니까?"
+question = "선택 사항이 저장됩니다. 나중에 앱에서 변경할 수 있습니다."
+allow = "연결 허용"
+block = "연결 차단"
+
+# --- 규칙 편집기 대화 상자 ---
+[rc_editor]
+add_rule_title = "규칙 입력"
+save = "저장"
+close = "닫기"
+
+# --- 파일 대화 상자 필터 ---
+[filter]
+xml_profile = "XML 프로필 (*.xml)"
+all_files = "모든 파일 (*.*)"
+executable = "실행 파일 (*.exe)"

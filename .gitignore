@@ -1,0 +1,13 @@
+/target/
+/发布/
+__pycache__/
+/profile.xml
+/settings.txt
+/AskWall.ini
+/*.bak
+/*.log
+/*.pdb
+*.exe
+/assets/icons/silk/
+/assets/icons/100.ico
+/assets/icons/101.ico

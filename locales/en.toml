@@ -1,0 +1,516 @@
+# amwall — English locale (default fallback).
+# Add new languages by copying this file to e.g. locales/de.toml
+# and translating the values. rust-i18n embeds all locales at
+# compile time; set the active locale with rust_i18n::set_locale().
+
+# --- Menu bar titles ---
+[menu]
+file = "&File"
+edit = "&Edit"
+view = "&View"
+help = "&Help"
+
+# --- File menu items ---
+[file]
+add_app = "&Add app…\tCtrl+O"
+import = "&Import…"
+export = "&Export…"
+reload_profile = "&Reload profile"
+exit = "E&xit"
+
+# --- Edit menu items ---
+[edit]
+purge_unused = "Remove &unused apps"
+purge_timers = "Clear &timers"
+clear_log = "&Clear log"
+refresh = "&Refresh\tF5"
+
+# --- View menu items ---
+[theme]
+title = "Theme"
+system = "Use system setting"
+light = "Light"
+dark = "Dark"
+
+[view]
+autosize_columns = "&Autosize columns"
+filenames_only = "Show short &names"
+show_search = "Show &search bar"
+layout_details = "Layout: &Details"
+layout_icons = "Layout: &Icons"
+layout_tiles = "Layout: &Tiles"
+icon_small = "Icon size: S&mall"
+icon_large = "Icon size: &Large"
+icon_extralarge = "Icon size: &Extra-large"
+font = "&Font…"
+
+[rules]
+allow_windows_update = "Allow &Windows Update"
+
+[blocklist]
+disable = "&Disable"
+allow = "&Allow"
+block = "&Block"
+
+# --- Help menu items ---
+[help]
+check_updates = "&Check for updates"
+about = "&About"
+emergency_reset = "&Emergency WFP reset..."
+
+# --- Tab labels ---
+[tab]
+apps = "Apps"
+services = "Services"
+uwp = "Store apps"
+blocklist = "Blocklist"
+system_rules = "System rules"
+user_rules = "Custom rules"
+connections = "Connections"
+packets_log = "Firewall events"
+
+# --- Column headers ---
+[column]
+publisher = "Publisher"
+app_version = "Version"
+app_kind = "Type"
+download = "Download"
+upload = "Upload"
+loopback_only = "On-device traffic"
+name = "Name"
+added = "Added"
+path = "Path"
+date = "Date"
+protocol = "Protocol"
+direction = "Direction"
+address_src = "Address (Source)"
+host_src = "Host (Source)"
+port_src = "Port (Source)"
+address_dst = "Address (Destination)"
+host_dst = "Host (Destination)"
+port_dst = "Port (Destination)"
+state = "State"
+filter = "Filter"
+index = "#"
+speed = "Speed"
+total = "Total"
+interface = "Interface"
+
+# --- Group headers ---
+[group]
+blocked = "Pending · Default rules apply"
+pending = "Pending"
+muted = "Undecided · Notifications muted"
+service_policy = "Service rules apply"
+host_policy = "System hosts · Managed per service"
+blocked_silent = "Blocked · No more prompts"
+timer = "Temporary access"
+special = "Custom rules"
+allowed = "Allowed"
+saved_block = "Saved · Block"
+saved_allow = "Saved · Allow"
+saved_services = "Saved · Use service rules"
+saved_host_policy = "Saved · System hosts (managed per service)"
+saved_timer = "Saved · Allow temporarily"
+saved_special = "Saved · Custom rules"
+enabled = "Enabled"
+disabled = "Disabled"
+
+# --- Toolbar tooltips ---
+[tooltip]
+enable_filters = "Turn on protection (Ctrl+T)"
+disable_filters = "Turn off protection (Ctrl+T)"
+new_rule = "Create a new user rule"
+enable_notifications = "Turn on network alerts"
+disable_notifications = "Turn off network alerts"
+enable_ui_log = "Log firewall events in the app"
+refresh = "Refresh the current view (F5)"
+open_settings = "Open Settings (Ctrl+P)"
+open_log_file = "Open log file"
+clear_log = "Clear log"
+open_releases = "Open the GitHub releases page"
+
+# --- Toolbar button labels ---
+[toolbar]
+search = "Search (Ctrl+F)"
+protection_on = "Protection on"
+protection_off = "Protection off"
+protection_unknown = "Protection unverified"
+notifications_on = "Alerts on"
+notifications_off = "Alerts off"
+add_app = "Add app"
+new_rule = "New rule"
+refresh = "Refresh"
+settings = "Settings"
+
+# --- Status bar messages ---
+[status]
+selection_allowed = "Network access allowed for %{count} selected items"
+selection_blocked = "Network access blocked for %{count} selected items"
+host_connections = "Connections for %{name} · Clear search to see all"
+host_services = "Services using %{name} · Clear search to see all"
+log_disabled = "In-app logging is off. In Settings → Logs, select “Log firewall events in the app”."
+log_waiting = "Waiting for new firewall events. Only events logged during this session appear here."
+log_no_matches = "No matching events. Try another keyword or clear the search."
+log_unavailable = "Unable to receive firewall events. Check administrator permissions and the Windows Firewall service."
+log_file_missing = "Log file not found. Check file logging and the file path in Settings → Logs."
+traffic_hint = "Excludes on-device traffic"
+policy_pending = "Some changes are not active yet. Retrying"
+count = "%{count} items"
+empty = "No items"
+install_incomplete = "Partial protection. %{failed} item(s) could not be applied. Review the rules and retry."
+local_build = "This local build has no AskWall release feed."
+timed_allow = "Temporary access granted to %{name}"
+review_update = "%{name} was updated. Review its network permission."
+filters_enabled = "Protection on"
+filters_disabled = "Protection off · App rules are inactive"
+filters_unknown = "Couldn’t verify protection. Try again as administrator."
+filters_remaining = "AskWall filters are still present. Check protection again."
+filters_save_failed = "Protection status wasn’t saved and may change after restart."
+imported_simplewall = "Imported simplewall profile."
+checking_updates = "Checking for updates..."
+up_to_date = "Up to date."
+update_check_failed = "Update check failed."
+nothing_to_remove = "Nothing to remove from profile."
+engine_failed = "Failed to open WFP engine."
+uninstall_failed = "Filter uninstall failed."
+install_failed = "Filter install failed."
+app_exists = "App already in profile."
+app_added = "App added."
+rule_added = "Rule added."
+rule_updated = "Rule updated."
+rule_deleted = "Rule deleted."
+autosave_failed = "Could not save. Check disk space and write access."
+import_read_error = "Import failed: read error."
+import_parse_error = "Import failed: parse error."
+imported = "Imported."
+export_write_error = "Export failed: write error."
+exported = "Exported."
+refresh_read_error = "Refresh failed: read error."
+refresh_parse_error = "Refresh failed: parse error."
+profile_reloaded = "Profile reloaded."
+view_refreshed = "Current view refreshed."
+no_unused = "No unused apps to purge."
+no_timers = "No active timers."
+log_cleared = "Log cleared."
+font_failed = "Font load failed; reverted."
+font_updated = "Font updated."
+emergency_done = "Emergency reset complete."
+auto_allowed_one = "Auto-allowed 1 Microsoft-signed app"
+auto_allowed_many = "Auto-allowed %{count} Microsoft-signed apps"
+silenced = "Blocked %{name}. You can change this in Apps."
+allowed_count = "Allowed %{name}"
+connecting = "Connecting to %{remote}"
+removed_entries = "Removed %{count} entries from profile."
+purged_apps = "Removed %{count} unused app(s)."
+cleared_timers = "Ended %{count} temporary grants"
+events_unavailable = "Packet log and connection notifications are unavailable — run AskWall as administrator."
+skip_uac_enabled = "Skip UAC: enabled. Future launches won't show UAC for admin users."
+skip_uac_disabled = "Skip UAC: disabled. Future launches will show UAC for admin actions."
+hash_drift_one = "Hash changed: %{name}"
+hash_drift_many = "Hash changed on %{count} apps (see log)"
+filters_removed = "%{filters} filter(s) removed, %{sublayers} sublayer(s) cleared."
+filters_installed = "%{added} filter(s) installed, %{skipped} skipped."
+tray_blocked = "AskWall - blocked: %{name}"
+
+# --- Dialog titles ---
+[dialog]
+update_available = "AskWall - update available"
+check_updates = "AskWall - Check for updates"
+confirm_bulk_delete = "Confirm bulk delete"
+admin_required = "Administrator required"
+delete_rule = "Delete rule"
+exit = "Exit AskWall?"
+clear_log = "Clear log"
+confirm_access = "Confirm network access"
+emergency_reset = "Emergency WFP reset"
+about_title = "About AskWall"
+about_app = "AskWall"
+settings_title = "Settings"
+cancel = "Cancel"
+properties_signed = "AskWall - Properties (signed by %{signer})"
+
+# --- Dialog body messages ---
+[message]
+update_available_body = "AskWall %{latest} is available (you're running %{current}).\n\nOpen the releases page in your browser?"
+update_uptodate_body = "Current version: %{current}\nLatest version: %{latest}\n\nAlready up to date."
+update_error_body = "Could not reach GitHub to check for updates.\n\nPossible causes: no internet, the firewall blocking AskWall from outbound HTTPS, or GitHub's API rate limit (60 anonymous requests per hour). Try again later."
+admin_required_body = "Filter management requires Administrator privileges.\n\nClose AskWall and re-launch from an elevated shell\n(right-click → \"Run as administrator\")."
+elevate_offer_body = "AskWall needs administrator access to manage protection, receive network events and show connection prompts.\n\nRestart AskWall as administrator now?"
+delete_rule_confirm = "Delete the rule \"%{name}\"?"
+bulk_delete_confirm = "Remove %{count} entries from the profile?\n\nThis can't be undone."
+filter_update_failed = "Could not apply the policy. Check protection status and review pending changes."
+exit_body = "Existing network rules stay in effect after you exit."
+exit_plain_body = "Quit AskWall?"
+exit_timer_body = "Temporary access may last past its deadline until you start AskWall again."
+exit_timer_saved = "Some saved temporary access settings have not yet expired."
+exit_alerts = "First-connection alerts stop when you exit."
+exit_unknown = "Protection status could not be verified. Existing network rules may still apply."
+stay_tray = "Stay in tray"
+exit_fully = "Exit completely"
+clear_log_body = "Clear the log? This permanently clears both the events shown in the app and the contents of the log file."
+clear_error_log_body = "Clear the error log? This cannot be undone."
+log_location = "Choose a .log file in the AskWall data folder.\n%{path}"
+viewer_location = "Choose a viewer (.exe) in the Windows or Program Files folder."
+emergency_reset_body = "Emergency reset will:\n\n• Remove every WFP filter AskWall has installed\n• Empty the Apps Profile and User rules lists\n• Turn off Enable filters\n\nUse this if AskWall is blocking something you can't identify and you need to restore the OS-default networking behavior. The change is immediate. Continue?"
+allow_host = "Allow network access for the entire system host process %{name}? This may affect multiple services that use it."
+allow_selection = "Allow network access for all %{count} selected items?"
+includes_hosts = "The selected system host processes (%{count}) may affect multiple services."
+blocked_notification = "Blocked: %{app}"
+
+# --- Context menu ---
+[context]
+host_connections = "View connections for this host process"
+host_services = "View related services"
+host_allow = "Allow network access for the entire host process"
+host_block = "Block the entire host process (service rules still apply)"
+host_allow_for = "Temporarily allow the entire host process"
+host_selection = "Selection includes an entire system host process"
+allow_selection = "Allow network access for %{count} selected items"
+block_selection = "Block network access for %{count} selected items"
+allow = "Allow"
+allow_for = "Allow for..."
+block = "Block"
+disable_notifications = "Disable notifications"
+prevent_removal = "Prevent removal"
+copy_details = "&Copy details"
+properties = "Properties\tEnter"
+remove_from_profile = "Remove from profile\tDel"
+explore = "Explore (open folder)\tCtrl+E"
+copy = "Copy name\tCtrl+C"
+# --- Additional listview context commands (Fable #27/#28/#33) ---
+add = "Add..."
+edit = "Edit...\tEnter"
+delete = "Delete\tDel"
+check = "Check"
+uncheck = "Uncheck"
+select_all = "Select all\tCtrl+A"
+copy_row = "Copy\tCtrl+C"
+copy_value = "Copy \"%{value}\""
+show_in_list = "Show in list\tEnter"
+create_rule = "Create rule..."
+close_connection = "Close connection"
+clear_log = "Clear log\tCtrl+X"
+rules_submenu = "Rules"
+apply_rule = "Apply \"%{name}\" for this app"
+rules_empty = "Empty."
+disable_timer = "Disable timer"
+
+# --- Tray menu ---
+[tray]
+show = "Show AskWall"
+enable_filters = "Turn on protection"
+disable_filters = "Turn off protection"
+check_protection = "Check protection status"
+settings = "Settings..."
+exit = "Exit AskWall"
+notifications_title = "Network alerts"
+logging_title = "Firewall log"
+error_log_title = "Errors log"
+log_show = "Show log"
+log_clear = "Clear log"
+about = "About"
+
+# --- First-run wizard ---
+[wizard]
+title = "Welcome to AskWall"
+subtitle = "Import simplewall configuration?"
+import_btn = "Import"
+start_fresh_btn = "Start fresh"
+body = """AskWall found an existing simplewall configuration:
+
+• Path: %{path}
+• %{apps} app(s) with rules
+• %{rules} custom rule(s)
+
+AskWall imports a copy of your rules. Your original configuration and active filters stay in place. Review overlapping rules before turning on protection.
+
+You can run File → Import later if you skip now."""
+
+# --- Settings categories ---
+[settings_tab]
+general = "General"
+appearance = "Appearance"
+rules = "Network rules"
+blocklist = "Blocklist"
+notifications = "Notifications"
+logging = "Logs"
+
+# --- Rule editor tabs ---
+[rule_editor]
+general = "General"
+rule = "Rule"
+apps = "Apps"
+title = "Rule editor"
+enable = "Enable rule"
+family = "IP version (ports only)"
+action = "Action"
+remote = "Remote"
+local = "Local"
+add = "Add"
+edit = "Edit"
+delete = "Delete"
+entry = "Entry"
+address_hint = "Empty lists match all addresses and ports."
+apps_hint = "With no apps selected, this rule applies to all apps."
+examples = "Examples"
+ip_address = "IP address"
+cidr = "CIDR block"
+ip_range = "IP range"
+port = "Port"
+ipv6_port = "IPv6 with port"
+multiple = "Multiple entries separated by semicolons"
+
+# --- Protocol labels ---
+[protocol]
+any = "Any"
+tcp = "TCP"
+udp = "UDP"
+icmp = "ICMP"
+icmpv4 = "ICMPv4"
+icmpv6 = "ICMPv6"
+
+# --- Address family labels ---
+[version]
+any = "Any"
+ipv4 = "IPv4"
+ipv6 = "IPv6"
+
+# --- Direction labels ---
+[direction]
+outbound = "Outbound"
+inbound = "Inbound"
+both = "Both"
+other = "Other"
+
+# --- Action labels ---
+[action]
+allow = "Allow"
+block = "Block"
+permit = "Permit"
+
+# --- Settings page: General ---
+[rc_general]
+system_language = "System default"
+group_config = "General configuration"
+always_on_top = "Always on top"
+load_on_startup = "Start at sign-in"
+start_minimized = "Start minimized"
+skip_uac = "Skip \"User Account Control\" prompt warning"
+group_language = "Language"
+select_language = "Select language:"
+
+# --- Settings page: Interface ---
+[rc_interface]
+group_confirm = "Confirmations"
+confirm_exit = "Show confirmation dialog on exit"
+confirm_exit_timer = "Show confirmation dialog on exit when timers active"
+confirm_log_clear = "Confirm when clearing the log file"
+group_tray = "Tray icon"
+tray_single_click = "Single click on tray icon to open"
+
+# --- Settings page: Highlighting ---
+[rc_highlight]
+group = "Highlighting"
+hint = "Double-click an item to change it."
+# The 7 row-color categories (Fable #31), verbatim from upstream
+# simplewall resource.rc (IDS_HIGHLIGHT_*), in _app_addcolor order.
+invalid = "Invalid (file not found or filter problem)"
+special = "User rules"
+signed = "Signed app"
+pico = "Pico app"
+system = "System app"
+connection = "Have network connections"
+undelete = "Disable removal"
+
+# --- Settings page: Rules ---
+[rc_rules]
+group_connections = "Connections"
+block_outbound = "Block outbound connections by default"
+block_inbound = "Block inbound connections by default"
+allow_loopback = "Allow connections within this PC (loopback)"
+allow_6to4 = "Allow IPv6 tunneling (6to4) and neighbor discovery"
+group_security = "Security"
+stealth_mode = "Prevent port scanning (stealth mode)"
+boottime_filters = "Enable boot-time filters"
+group_advanced = "Advanced"
+check_signatures = "Check apps for digital signatures"
+use_hashes = "Use file hashes for app identification"
+resolve_addresses = "Resolve network addresses"
+
+# --- Settings page: Blocklist ---
+[rc_blocklist]
+group_spy = "Microsoft tracking and telemetry"
+group_update = "Microsoft Update"
+group_apps = "Microsoft applications"
+
+# --- Settings page: Notifications ---
+[rc_notifications]
+group = "Notifications"
+enable = "Network alerts"
+sound = "Play a notification sound"
+fullscreen = "Silence notifications in full screen"
+on_tray = "Show alerts near the system tray"
+hint = "AskWall asks once when an app first tries to connect.\nIf you close the prompt, decide later in Apps → Pending."
+
+# --- Settings page: Logging ---
+[rc_logging]
+group_log = "File logging"
+enable = "Save firewall events to a file"
+max_size = "Maximum log size (kB):"
+group_viewer = "Log viewer"
+group_ui = "In-app logging"
+
+# --- Settings page: Exclude ---
+[rc_exclude]
+group_notif = "Do not notify me about"
+blocklist = "blocklist"
+user_rules = "Custom rules"
+group_log = "Exclude from the log file"
+stealth = "Events blocked by stealth mode"
+allowed = "allowed connections"
+
+# --- App properties dialog ---
+[rc_properties]
+host_settings = "Network settings for the entire host process"
+title = "App properties"
+path = "Path:"
+comment = "Comment:"
+group_settings = "Settings:"
+enabled = "Allow network access"
+silent = "Mute notifications for this app"
+save = "Save"
+close = "Close"
+
+# --- Connect prompt dialog ---
+[error]
+profile_load = "Could not read your profile. Startup stopped. Check the file or restore its .bak backup."
+profile_encrypted = "This encrypted profile was left untouched. Keep using the original app for now."
+profile_import = "Import failed. Check the format, rule names and write access. The source was not changed."
+save_failed = "Could not save. %{reason}"
+
+[rc_prompt]
+path = "Path"
+publisher = "Publisher"
+remote = "Remote"
+app = "App"
+verified = "Signature verified"
+unverified = "Unverified"
+unknown = "Unknown"
+title = "AskWall · Network request"
+header = "Allow this app to connect?"
+question = "Your choice is saved. Change it later in Apps."
+allow = "Allow"
+block = "Block"
+
+# --- Rule editor dialog ---
+[rc_editor]
+add_rule_title = "Rule entry"
+save = "Save"
+close = "Close"
+
+# --- File dialog filters ---
+[filter]
+xml_profile = "XML profile (*.xml)"
+all_files = "All files (*.*)"
+executable = "Executable (*.exe)"

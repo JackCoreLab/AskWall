@@ -1,0 +1,99 @@
+[package]
+name = "AskWall"
+version = "1.0.0"
+edition = "2024"
+description = "AskWall — per-app network permissions for Windows, based on amwall and simplewall"
+license = "GPL-3.0-or-later"
+readme = "README.md"
+authors = ["amwall contributors"]
+rust-version = "1.85"
+
+[lib]
+name = "askwall"
+
+[dependencies]
+quick-xml = "0.36"
+rust-i18n = "3"
+# Used to decode the embedded Silk PNGs into BGRA pixel buffers we
+# can hand to GDI's CreateDIBSection for the toolbar imagelist.
+# `default-features = false` strips out JPEG / WebP / etc; we only
+# need PNG.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.54", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Networking_WinHttp",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_Globalization",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Etw",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_Rpc",
+    "Win32_System_Services",
+    "Win32_System_SystemInformation",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_System_Variant",
+    "Win32_UI_Controls",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+# Use the same TOML loader as the rust-i18n macro. Emit static data, not
+# thousands of HashMap construction statements in the shipping program.
+rust-i18n-support = "3.1.5"
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "2.5"
+
+[target.'cfg(windows)'.dev-dependencies]
+# PrintWindow captures the DWM caption for native theme regression tests.
+windows = { version = "0.54", features = ["Win32_Storage_Xps"] }
+
+[dev-dependencies]
+# Property-based testing for the rule-string parser (M3.4).
+# `default-features = false` drops the timeout/fork machinery
+# we don't use, which keeps the dev-build dep tree small.
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+# cargo-wix configuration. M9.2 — `cargo wix` reads this section
+# to know how to package the binary; matching workflow lives at
+# .github/workflows/release.yml.
+[package.metadata.wix]
+# `eula = false` tells cargo-wix not to look for a default EULA
+# dialog template; we use WixUI_InstallDir which doesn't have a
+# license screen. Same reasoning for license = false.
+eula = false
+license = false
+# Note: we DON'T list `include = ["wix/main.wxs"]` here. cargo-wix
+# auto-discovers wix/main.wxs as the default template; explicitly
+# including it would compile the file twice (once by auto-discovery
+# and once via the explicit list), producing a duplicate-output
+# CNDL0351 error from candle.exe.

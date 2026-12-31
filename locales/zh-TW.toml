@@ -1,0 +1,512 @@
+# amwall — 正體中文語言檔案。
+# 翻譯自 en.toml。保留所有 TOML 鍵名和 %{variable} 佔位符。
+
+# --- 選單列標題 ---
+[menu]
+file = "檔案"
+edit = "編輯"
+view = "檢視"
+help = "說明"
+
+# --- 檔案選單項 ---
+[file]
+add_app = "新增應用程式…\tCtrl+O"
+import = "匯入…"
+export = "匯出…"
+reload_profile = "重新載入設定檔"
+exit = "結束"
+
+# --- 編輯選單項 ---
+[edit]
+purge_unused = "清除未使用的應用程式"
+purge_timers = "清除計時器"
+clear_log = "清除記錄"
+refresh = "重新整理\tF5"
+
+# --- 檢視選單項 ---
+[theme]
+title = "佈景主題"
+system = "跟隨系統"
+light = "淺色"
+dark = "深色"
+
+[view]
+autosize_columns = "自動調整欄寬"
+filenames_only = "顯示簡短名稱"
+show_search = "顯示搜尋列"
+layout_details = "版面配置：詳細資料"
+layout_icons = "版面配置：圖示"
+layout_tiles = "版面配置：磚塊"
+icon_small = "圖示大小：小"
+icon_large = "圖示大小：大"
+icon_extralarge = "圖示大小：超大"
+font = "字型…"
+
+[rules]
+allow_windows_update = "允許 Windows Update"
+
+[blocklist]
+disable = "停用"
+allow = "允許"
+block = "封鎖"
+
+# --- 說明選單項 ---
+[help]
+check_updates = "檢查更新"
+about = "關於"
+emergency_reset = "緊急 WFP 重設..."
+
+# --- 索引標籤標籤 ---
+[tab]
+apps = "應用程式連線"
+services = "服務"
+uwp = "商店應用程式"
+blocklist = "封鎖清單"
+system_rules = "系統規則"
+user_rules = "自訂規則"
+connections = "連線"
+packets_log = "防火牆事件"
+
+# --- 欄位標題 ---
+[column]
+publisher = "發行者"
+app_version = "版本"
+app_kind = "類型"
+download = "下載"
+upload = "上傳"
+loopback_only = "本機通訊"
+name = "名稱"
+added = "新增時間"
+path = "路徑"
+date = "日期"
+protocol = "通訊協定"
+direction = "方向"
+address_src = "位址（來源）"
+host_src = "主機（來源）"
+port_src = "連接埠（來源）"
+address_dst = "位址（目的地）"
+host_dst = "主機（目的地）"
+port_dst = "連接埠（目的地）"
+state = "狀態"
+filter = "篩選器"
+index = "#"
+speed = "速度"
+total = "總流量"
+interface = "網路介面"
+
+# --- 群組標題 ---
+[group]
+blocked = "等待決定 · 依預設規則處理"
+pending = "等待決定"
+muted = "未決定 · 已靜音"
+service_policy = "依服務規則處理"
+host_policy = "系統主控程序 · 依服務管理"
+blocked_silent = "已封鎖 · 不再詢問"
+timer = "暫時允許"
+special = "已套用自訂規則"
+allowed = "已允許"
+saved_block = "已儲存 · 封鎖"
+saved_allow = "已儲存 · 允許"
+saved_services = "已儲存 · 依服務規則處理"
+saved_host_policy = "已儲存 · 系統主控程序（依服務管理）"
+saved_timer = "已儲存 · 暫時允許"
+saved_special = "已儲存 · 自訂規則"
+enabled = "已啟用"
+disabled = "已停用"
+
+# --- 工具列提示 ---
+[tooltip]
+enable_filters = "開啟保護 (Ctrl+T)"
+disable_filters = "關閉保護 (Ctrl+T)"
+new_rule = "建立自訂規則"
+enable_notifications = "開啟連線提醒"
+disable_notifications = "關閉連線提醒"
+enable_ui_log = "在介面中記錄防火牆事件"
+refresh = "重新整理目前頁面 (F5)"
+open_settings = "開啟設定 (Ctrl+P)"
+open_log_file = "開啟記錄檔"
+clear_log = "清除記錄"
+open_releases = "開啟 GitHub 發佈頁面"
+
+# --- 工具列按鈕標籤 ---
+[toolbar]
+search = "搜尋 (Ctrl+F)"
+protection_on = "保護已開啟"
+protection_off = "保護已關閉"
+protection_unknown = "防護狀態未確認"
+notifications_on = "連線提醒已開啟"
+notifications_off = "連線提醒已關閉"
+add_app = "新增應用程式"
+new_rule = "新增規則"
+refresh = "重新整理"
+settings = "設定"
+
+# --- 狀態列訊息 ---
+[status]
+selection_allowed = "已允許選取的 %{count} 個項目連線"
+selection_blocked = "已封鎖選取的 %{count} 個項目連線"
+host_connections = "%{name} 的連線 · 清除搜尋即可查看全部"
+host_services = "使用 %{name} 的服務 · 清除搜尋即可查看全部"
+log_disabled = "介面記錄已關閉。請在「設定 → 記錄」中勾選「在介面中記錄防火牆事件」。"
+log_waiting = "正在等候新的防火牆事件。這裡只顯示本次執行期間記錄的事件。"
+log_no_matches = "找不到符合條件的事件。請嘗試其他關鍵字或清除搜尋內容。"
+log_unavailable = "無法接收防火牆事件。請檢查系統管理員權限和系統防火牆服務。"
+log_file_missing = "找不到記錄檔。請在「設定 → 記錄」中檢查檔案記錄選項和儲存路徑。"
+traffic_hint = "網速不含本機通訊"
+filters_enabled = "防護已開啟"
+filters_disabled = "防護已關閉 · 連線規則暫未生效"
+filters_unknown = "無法確認防護狀態，請以系統管理員身分重試"
+filters_remaining = "仍偵測到 AskWall 篩選器，請重新確認防護狀態"
+filters_save_failed = "防護狀態未儲存，重新啟動後可能變更"
+imported_simplewall = "已匯入 simplewall 設定檔。"
+checking_updates = "正在檢查更新..."
+up_to_date = "已是最新版本。"
+update_check_failed = "更新檢查失敗。"
+nothing_to_remove = "設定檔中沒有可移除的內容。"
+engine_failed = "無法開啟 WFP 引擎。"
+uninstall_failed = "篩選器解除安裝失敗。"
+install_failed = "篩選器安裝失敗。"
+app_exists = "應用程式已存在於設定檔中。"
+app_added = "應用程式已新增。"
+rule_added = "規則已新增。"
+rule_updated = "規則已更新。"
+rule_deleted = "規則已刪除。"
+autosave_failed = "儲存失敗。請檢查磁碟空間與寫入權限。"
+import_read_error = "匯入失敗：讀取錯誤。"
+import_parse_error = "匯入失敗：解析錯誤。"
+imported = "已匯入。"
+export_write_error = "匯出失敗：寫入錯誤。"
+exported = "已匯出。"
+refresh_read_error = "重新整理失敗：讀取錯誤。"
+refresh_parse_error = "重新整理失敗：解析錯誤。"
+profile_reloaded = "設定檔已重新載入。"
+view_refreshed = "已重新整理目前頁面"
+no_unused = "沒有未使用的應用程式可清除。"
+no_timers = "沒有作用中的計時器。"
+log_cleared = "記錄已清除。"
+font_failed = "字型載入失敗；已還原。"
+font_updated = "字型已更新。"
+emergency_done = "緊急重設完成。"
+auto_allowed_one = "已自動允許 1 個 Microsoft 簽署的應用程式"
+auto_allowed_many = "已自動允許 %{count} 個 Microsoft 簽署的應用程式"
+silenced = "已封鎖 %{name}，不再詢問。可在「應用程式連線」中變更。"
+allowed_count = "已允許 %{name} 連線"
+connecting = "正在連線至 %{remote}"
+removed_entries = "已從設定檔中移除 %{count} 個項目。"
+purged_apps = "已清除 %{count} 個未使用的應用程式。"
+cleared_timers = "已結束 %{count} 項暫時允許的連線權限"
+skip_uac_enabled = "略過 UAC：已啟用。未來管理員使用者啟動時將不會顯示 UAC。"
+skip_uac_disabled = "略過 UAC：已停用。未來執行管理員動作時將會顯示 UAC。"
+hash_drift_one = "雜湊值變更：%{name}"
+hash_drift_many = "%{count} 個應用程式的雜湊值已變更（請查看記錄）"
+filters_removed = "已移除 %{filters} 個篩選器，清除了 %{sublayers} 個子層。"
+filters_installed = "已安裝 %{added} 個篩選器，略過了 %{skipped} 個。"
+tray_blocked = "AskWall - 已封鎖：%{name}"
+policy_pending = "部分變更尚未生效，正在重試"
+count = "共 %{count} 項"
+empty = "尚無項目"
+install_incomplete = "僅部分防護生效。%{failed} 項無法套用，請檢查規則後重試。"
+local_build = "這個本機版本尚未設定 AskWall 更新來源。"
+timed_allow = "已暫時允許 %{name} 連線"
+review_update = "%{name} 已更新，請確認其連線權限。"
+events_unavailable = "無法使用封包記錄與連線通知。請以系統管理員身分執行 AskWall。"
+
+# --- 對話方塊標題 ---
+[dialog]
+update_available = "AskWall - 有可用更新"
+check_updates = "AskWall - 檢查更新"
+confirm_bulk_delete = "確認大量刪除"
+admin_required = "需要系統管理員權限"
+delete_rule = "刪除規則"
+exit = "結束 AskWall？"
+clear_log = "清除記錄"
+confirm_access = "確認網路存取權限"
+emergency_reset = "緊急 WFP 重設"
+about_title = "關於 AskWall"
+about_app = "AskWall"
+settings_title = "設定"
+cancel = "取消"
+properties_signed = "AskWall - 內容（由 %{signer} 簽署）"
+
+# --- 對話方塊正文訊息 ---
+[message]
+update_available_body = "AskWall %{latest} 已可用（您目前執行的是 %{current}）。\n\n在瀏覽器中開啟發佈頁面？"
+update_uptodate_body = "目前版本：%{current}\n最新版本：%{latest}\n\n已是最新版本。"
+update_error_body = "無法連線至 GitHub 檢查更新。\n\n可能的原因：沒有網路連線、防火牆封鎖了 AskWall 的輸出 HTTPS 連線，或者 GitHub API 速率限制（每小時 60 次匿名請求）。請稍後再試。"
+admin_required_body = "篩選器管理需要系統管理員權限。\n\n請關閉 AskWall 並從提升權限的終端機重新啟動\n（按右鍵 → \"以系統管理員身分執行\"）。"
+delete_rule_confirm = "刪除規則 \"%{name}\"？"
+bulk_delete_confirm = "從設定檔中移除 %{count} 個項目？\n\n此動作無法復原。"
+exit_body = "完全結束後，現有連線規則仍然有效。"
+exit_plain_body = "要結束 AskWall 嗎？"
+exit_timer_body = "暫時允許的連線權限可能超過設定時間，直到下次啟動 AskWall 才會收回。"
+exit_timer_saved = "仍有尚未到期的暫時允許設定。"
+exit_alerts = "新應用程式首次連線時將不再顯示提醒。"
+exit_unknown = "無法確認防護狀態，現有連線規則可能仍然有效。"
+stay_tray = "留在系統匣"
+exit_fully = "完全結束"
+clear_log_body = "要清空記錄嗎？介面中的防火牆事件和記錄檔內容都會被清空。此操作無法復原。"
+clear_error_log_body = "要清空錯誤記錄嗎？此操作無法復原。"
+log_location = "請選擇 AskWall 資料目錄下的 .log 檔案。\n%{path}"
+viewer_location = "請從 Windows 或 Program Files 目錄選擇檢視器程式（.exe）。"
+emergency_reset_body = "緊急重設將：\n\n• 移除 AskWall 已安裝的所有 WFP 篩選器\n• 清空應用程式設定檔和使用者規則清單\n• 關閉啟用篩選器\n\n當 AskWall 封鎖了您無法辨識的內容，且需要還原作業系統預設網路行為時，請使用此功能。變更將立即生效。是否繼續？"
+allow_host = "允許整個系統主控程序 %{name} 連線嗎？使用此程序的多個服務都可能受到影響。"
+allow_selection = "允許選取的 %{count} 個項目連線嗎？"
+includes_hosts = "其中有 %{count} 個系統主控程序，可能影響使用這些程序的多個服務。"
+blocked_notification = "已封鎖：%{app}"
+elevate_offer_body = "管理防護、接收網路事件與顯示連線要求需要系統管理員權限。\n\n是否立即以系統管理員身分重新啟動 AskWall？"
+filter_update_failed = "無法套用原則。請檢查防護狀態與尚未生效的變更。"
+
+# --- 右鍵選單 ---
+[context]
+host_connections = "查看此主控程序的連線"
+host_services = "查看相關服務"
+host_allow = "允許整個主控程序連線"
+host_block = "封鎖整個主控程序（服務規則仍適用）"
+host_allow_for = "暫時允許整個主控程序連線"
+host_selection = "選取的項目包含整個系統主控程序"
+allow_selection = "允許選取的 %{count} 個項目連線"
+block_selection = "封鎖選取的 %{count} 個項目連線"
+allow = "允許"
+block = "封鎖"
+copy_details = "複製詳細資料"
+properties = "內容\tEnter"
+remove_from_profile = "從設定檔中移除\tDel"
+explore = "開啟資料夾\tCtrl+E"
+copy = "複製名稱\tCtrl+C"
+allow_for = "暫時允許…"
+disable_notifications = "停用通知"
+prevent_removal = "防止移除"
+add = "新增…"
+edit = "編輯…\tEnter"
+delete = "刪除\tDel"
+check = "勾選"
+uncheck = "取消勾選"
+select_all = "全選\tCtrl+A"
+copy_row = "複製\tCtrl+C"
+copy_value = "複製「%{value}」"
+show_in_list = "在清單中顯示\tEnter"
+create_rule = "建立規則…"
+close_connection = "關閉連線"
+clear_log = "清除記錄\tCtrl+X"
+rules_submenu = "規則"
+apply_rule = "將「%{name}」套用至這個應用程式"
+rules_empty = "沒有規則"
+disable_timer = "停用計時器"
+
+# --- 系統匣選單 ---
+[tray]
+show = "顯示 AskWall"
+enable_filters = "開啟防護"
+disable_filters = "關閉防護"
+check_protection = "確認防護狀態"
+settings = "設定..."
+exit = "結束 AskWall"
+notifications_title = "連線提醒"
+logging_title = "防火牆記錄"
+error_log_title = "錯誤記錄"
+log_show = "顯示記錄"
+log_clear = "清除記錄"
+about = "關於"
+
+# --- 首次執行精靈 ---
+[wizard]
+title = "歡迎使用 AskWall"
+subtitle = "匯入 simplewall 設定？"
+import_btn = "匯入"
+start_fresh_btn = "全新開始"
+body = """AskWall 找到現有的 simplewall 設定檔。
+
+• 路徑：%{path}
+• %{apps} 個應用程式及其規則
+• %{rules} 條自訂規則
+
+匯入後，AskWall 會將設定另存為自己的設定檔。原始檔案和 simplewall 現有的篩選器都不會變更。開啟防護前，請先確認兩者的規則是否衝突。
+
+如果現在略過，稍後仍可從「檔案」選單選擇「匯入」。"""
+
+# --- 設定分類 ---
+[settings_tab]
+general = "一般"
+appearance = "外觀"
+rules = "網路規則"
+blocklist = "封鎖清單"
+notifications = "通知"
+logging = "記錄"
+
+# --- 規則編輯器索引標籤 ---
+[rule_editor]
+general = "一般"
+rule = "規則"
+apps = "應用程式"
+title = "規則編輯器"
+enable = "啟用規則"
+family = "IP 版本（僅指定連接埠時）"
+action = "動作"
+remote = "遠端"
+local = "本機"
+add = "新增"
+edit = "編輯"
+delete = "刪除"
+entry = "項目"
+address_hint = "兩個清單都留空時，規則適用於所有位址和連接埠。"
+apps_hint = "未選取應用程式時，規則適用於所有應用程式。"
+examples = "範例"
+ip_address = "IP 位址"
+cidr = "CIDR 網段"
+ip_range = "IP 位址範圍"
+port = "連接埠"
+ipv6_port = "IPv6 位址和連接埠"
+multiple = "多個項目以半形分號分隔"
+
+# --- 通訊協定標籤 ---
+[protocol]
+any = "任意"
+tcp = "TCP"
+udp = "UDP"
+icmp = "ICMP"
+icmpv4 = "ICMPv4"
+icmpv6 = "ICMPv6"
+
+# --- 位址族標籤 ---
+[version]
+any = "任意"
+ipv4 = "IPv4"
+ipv6 = "IPv6"
+
+# --- 方向標籤 ---
+[direction]
+outbound = "輸出"
+inbound = "輸入"
+both = "雙向"
+other = "其他"
+
+# --- 動作標籤 ---
+[action]
+allow = "允許"
+block = "封鎖"
+permit = "放行"
+
+# --- 設定頁面：一般 ---
+[rc_general]
+group_config = "常用選項"
+always_on_top = "保持在最上層"
+load_on_startup = "登入時啟動"
+start_minimized = "啟動時最小化"
+skip_uac = "略過「使用者帳戶控制」提示警告"
+group_language = "語言"
+select_language = "選擇語言："
+system_language = "跟隨系統"
+
+# --- 設定頁面：介面 ---
+[rc_interface]
+group_confirm = "確認"
+confirm_exit = "結束 AskWall 前確認"
+confirm_exit_timer = "暫時允許仍有效時，結束前確認"
+confirm_log_clear = "清空記錄前確認"
+group_tray = "系統匣圖示"
+tray_single_click = "按一下系統匣圖示開啟主視窗"
+
+# --- 設定頁面：醒目提示 ---
+[rc_highlight]
+group = "醒目提示"
+hint = "按兩下項目變更色彩。"
+invalid = "無效（找不到檔案或篩選器異常）"
+special = "自訂規則"
+signed = "已簽署的應用程式"
+pico = "Pico 應用程式"
+system = "系統應用程式"
+connection = "已建立網路連線"
+undelete = "防止移除"
+
+# --- 設定頁面：規則 ---
+[rc_rules]
+group_connections = "連線"
+block_outbound = "預設封鎖輸出連線（由本機發起）"
+block_inbound = "預設封鎖輸入連線（由其他裝置發起）"
+allow_loopback = "允許本機內部通訊（回送）"
+allow_6to4 = "允許 IPv6 通道（6to4）和近鄰探索"
+group_security = "安全性"
+stealth_mode = "減少對連接埠掃描的回應（隱身模式）"
+boottime_filters = "在 Windows 啟動期間啟用篩選"
+group_advanced = "進階"
+check_signatures = "檢查應用程式的數位簽章"
+use_hashes = "使用檔案雜湊值識別應用程式"
+resolve_addresses = "將 IP 位址解析為主機名稱"
+
+# --- 設定頁面：封鎖清單 ---
+[rc_blocklist]
+group_spy = "Microsoft 追蹤與遙測"
+group_update = "Microsoft Update"
+group_apps = "Microsoft 應用程式"
+
+# --- 設定頁面：通知 ---
+[rc_notifications]
+group = "通知"
+enable = "連線提醒"
+sound = "播放提示音"
+fullscreen = "全螢幕時暫停通知"
+on_tray = "在系統匣附近顯示提醒"
+hint = "每個應用程式首次連線時只提醒一次。\n關閉視窗後，可在「應用程式連線 → 等待決定」中處理。"
+
+# --- 設定頁面：記錄 ---
+[rc_logging]
+group_log = "寫入檔案"
+enable = "將防火牆事件寫入檔案"
+max_size = "最大記錄大小 (kB)："
+group_viewer = "記錄檢視器"
+group_ui = "介面記錄"
+
+# --- 設定頁面：排除 ---
+[rc_exclude]
+group_notif = "以下情況不提醒"
+blocklist = "封鎖清單"
+user_rules = "自訂規則"
+group_log = "檔案記錄排除項目"
+stealth = "隱身模式攔截的事件"
+allowed = "已允許的連線"
+
+# --- 應用程式內容對話方塊 ---
+[rc_properties]
+host_settings = "連線設定（套用至整個主控程序）"
+title = "應用程式內容"
+path = "路徑："
+comment = "註解："
+group_settings = "設定："
+enabled = "允許網路連線"
+silent = "關閉這個應用程式的通知"
+save = "儲存"
+close = "關閉"
+
+# --- 設定檔錯誤 ---
+[error]
+profile_load = "無法讀取設定檔，已停止啟動。原始檔案未變更。請檢查檔案或從 .bak 備份還原。"
+profile_encrypted = "設定檔已加密，未匯入或變更。請保留原始檔案，暫時繼續使用原本的應用程式。"
+profile_import = "匯入失敗。請檢查檔案格式、規則名稱與寫入權限。原始檔案未變更。"
+save_failed = "儲存失敗。%{reason}"
+
+# --- 連線提示對話方塊 ---
+[rc_prompt]
+path = "路徑"
+publisher = "發行者"
+remote = "遠端位址"
+app = "應用程式"
+verified = "簽章已驗證"
+unverified = "未驗證"
+unknown = "未知"
+title = "AskWall · 連線要求"
+header = "允許這個應用程式連線嗎？"
+question = "之後可在「應用程式連線」變更此選擇。"
+allow = "允許連線"
+block = "封鎖連線"
+
+# --- 規則編輯器對話方塊 ---
+[rc_editor]
+add_rule_title = "規則項目"
+save = "儲存"
+close = "關閉"
+
+# --- 檔案對話方塊篩選器 ---
+[filter]
+xml_profile = "XML 設定檔 (*.xml)"
+all_files = "所有檔案 (*.*)"
+executable = "可執行檔 (*.exe)"

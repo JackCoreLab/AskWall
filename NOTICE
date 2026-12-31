@@ -1,0 +1,54 @@
+AskWall
+=============
+
+AskWall is an independent Windows firewall derived from amwall.
+The AskWall network boundary mark and toolbar artwork in
+`assets/icons/askwall/` are original to this project and distributed
+under GPL-3.0-or-later. The upstream notices below are retained for
+attribution.
+
+amwall
+=============
+
+This project is a Rust port of simplewall, originally written in C by
+Henry++ and contributors.
+
+Original project:
+  Name:    simplewall
+  Author:  Henry++ (https://github.com/henrypp)
+  Source:  https://github.com/henrypp/simplewall
+  License: GNU General Public License v3.0 (or later)
+  Copyright (C) 2016-2026 Henry++
+
+This port:
+  Name:    amwall
+  Source:  https://github.com/amrust/amwall
+  License: GNU General Public License v3.0 (or later)
+
+As a derivative work of simplewall, amwall is distributed under
+the same license (GPL-3.0-or-later) as required by section 5 of the GPL.
+The full license text is in the LICENSE file.
+
+amwall is an independent reimplementation. It is not affiliated
+with, endorsed by, or sponsored by Henry++ or the original simplewall
+project.
+
+----
+
+Historical third-party assets in the development tree
+------------------
+
+UI icons under `assets/icons/silk/` are from the FamFamFam Silk icon set
+by Mark James, licensed under the Creative Commons Attribution 2.5
+license (https://creativecommons.org/licenses/by/2.5/).
+
+  Author:  Mark James
+  Source:  https://famfamfam.com/lab/icons/silk/
+  License: CC-BY 2.5
+
+The full attribution required by CC-BY 2.5 is satisfied by this NOTICE
+plus the per-file inventory in `assets/icons/README.md`.
+
+The application icons under `assets/icons/` (100.ico, 101.ico) are
+upstream simplewall's own artwork and are redistributed under the
+same GPL-3.0-or-later license that covers the rest of the codebase.

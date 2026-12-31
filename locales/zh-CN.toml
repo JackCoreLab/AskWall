@@ -1,0 +1,511 @@
+# amwall — 简体中文语言文件。
+# 翻译自 en.toml。保留所有 TOML 键名和 %{variable} 占位符。
+
+# --- 菜单栏标题 ---
+[menu]
+file = "文件"
+edit = "编辑"
+view = "视图"
+help = "帮助"
+
+# --- 文件菜单项 ---
+[file]
+add_app = "添加应用…\tCtrl+O"
+import = "导入…"
+export = "导出…"
+reload_profile = "重新加载配置"
+exit = "退出"
+
+# --- 编辑菜单项 ---
+[edit]
+purge_unused = "清除未使用的应用"
+purge_timers = "清除计时器"
+clear_log = "清除日志"
+refresh = "刷新\tF5"
+
+# --- 视图菜单项 ---
+[theme]
+title = "主题"
+system = "跟随系统"
+light = "浅色"
+dark = "深色"
+
+[view]
+autosize_columns = "自动调整列宽"
+filenames_only = "显示简短名称"
+show_search = "显示搜索栏"
+layout_details = "布局：详细信息"
+layout_icons = "布局：图标"
+layout_tiles = "布局：磁贴"
+icon_small = "图标大小：小"
+icon_large = "图标大小：大"
+icon_extralarge = "图标大小：超大"
+font = "字体…"
+
+[rules]
+allow_windows_update = "允许 Windows Update"
+
+[blocklist]
+disable = "禁用"
+allow = "允许"
+block = "阻止"
+
+# --- 帮助菜单项 ---
+[help]
+check_updates = "检查更新"
+about = "关于"
+emergency_reset = "紧急 WFP 重置..."
+
+# --- 标签页标签 ---
+[tab]
+apps = "应用联网"
+services = "服务"
+uwp = "商店应用"
+blocklist = "屏蔽列表"
+system_rules = "系统规则"
+user_rules = "自定义规则"
+connections = "连接"
+packets_log = "防火墙事件"
+
+# --- 列标题 ---
+[column]
+publisher = "发布者"
+app_version = "版本"
+app_kind = "类型"
+download = "下载"
+upload = "上传"
+loopback_only = "本机通信"
+speed = "速度"
+interface = "网络接口"
+total = "总流量"
+name = "名称"
+added = "添加时间"
+path = "路径"
+date = "日期"
+protocol = "协议"
+direction = "方向"
+address_src = "地址（源）"
+host_src = "主机（源）"
+port_src = "端口（源）"
+address_dst = "地址（目标）"
+host_dst = "主机（目标）"
+port_dst = "端口（目标）"
+state = "状态"
+filter = "过滤器"
+index = "#"
+
+# --- 分组标题 ---
+[group]
+blocked = "等待决定 · 按默认规则处理"
+pending = "等待决定"
+muted = "未决定 · 已静音"
+service_policy = "按服务规则处理"
+host_policy = "系统宿主 · 按服务管理"
+blocked_silent = "已阻止 · 不再询问"
+timer = "临时允许"
+special = "有单独规则"
+allowed = "已允许"
+saved_block = "已保存 · 阻止"
+saved_allow = "已保存 · 允许"
+saved_services = "已保存 · 按服务规则处理"
+saved_host_policy = "已保存 · 系统宿主（按服务管理）"
+saved_timer = "已保存 · 临时允许"
+saved_special = "已保存 · 自定义规则"
+enabled = "已启用"
+disabled = "已禁用"
+
+# --- 工具栏提示 ---
+[tooltip]
+enable_filters = "开启保护 (Ctrl+T)"
+disable_filters = "关闭保护 (Ctrl+T)"
+new_rule = "创建新的用户规则"
+enable_notifications = "开启联网提醒"
+disable_notifications = "关闭联网提醒"
+enable_ui_log = "在界面中记录防火墙事件"
+refresh = "刷新当前页 (F5)"
+open_settings = "打开设置 (Ctrl+P)"
+open_log_file = "打开日志文件"
+clear_log = "清空日志"
+open_releases = "打开 GitHub 发布页面"
+
+# --- 工具栏按钮标签 ---
+[toolbar]
+search = "搜索 (Ctrl+F)"
+protection_on = "保护已开启"
+protection_off = "保护已关闭"
+protection_unknown = "保护状态未核实"
+notifications_on = "联网提醒已开启"
+notifications_off = "联网提醒已关闭"
+add_app = "添加应用"
+new_rule = "新建规则"
+refresh = "刷新"
+settings = "设置"
+
+# --- 状态栏消息 ---
+[status]
+selection_allowed = "已允许所选的 %{count} 项联网"
+selection_blocked = "已阻止所选的 %{count} 项联网"
+host_connections = "%{name} 的连接 · 清空搜索可查看全部"
+host_services = "使用 %{name} 的服务 · 清空搜索可查看全部"
+log_disabled = "界面记录已关闭。请在「设置 → 日志」中勾选「在界面中记录防火墙事件」。"
+log_waiting = "正在等待新的防火墙事件。这里只显示本次运行期间记录的事件。"
+log_no_matches = "没有匹配的事件。请尝试其他关键词或清空搜索。"
+log_unavailable = "无法接收防火墙事件。请检查管理员权限和系统防火墙服务。"
+log_file_missing = "找不到日志文件。请在「设置 → 日志」中检查文件记录开关和保存路径。"
+traffic_hint = "网速不含本机通信"
+events_unavailable = "联网日志和提醒不可用，请以管理员身份运行 AskWall。"
+policy_pending = "有更改尚未生效，正在重试"
+count = "共 %{count} 项"
+empty = "暂无记录"
+install_incomplete = "保护不完整，%{failed} 项未生效。请检查规则并重试。"
+local_build = "本地版尚未连接到 AskWall 发布仓库。"
+timed_allow = "已临时允许 %{name} 联网"
+review_update = "%{name} 已更新，等待确认联网权限。"
+filters_enabled = "保护已开启"
+filters_disabled = "保护已关闭 · 联网规则暂未生效"
+filters_unknown = "无法核实保护状态，请以管理员身份重试"
+filters_remaining = "仍检测到 AskWall 过滤器，请重新核实保护状态"
+filters_save_failed = "保护状态未保存，重启后可能变化"
+imported_simplewall = "已导入 simplewall 配置文件。"
+checking_updates = "正在检查更新..."
+up_to_date = "已是最新版本。"
+update_check_failed = "更新检查失败。"
+nothing_to_remove = "配置文件中没有可移除的内容。"
+engine_failed = "无法打开 WFP 引擎。"
+uninstall_failed = "过滤器卸载失败。"
+install_failed = "过滤器安装失败。"
+app_exists = "应用已存在于配置文件中。"
+app_added = "应用已添加。"
+rule_added = "规则已添加。"
+rule_updated = "规则已更新。"
+rule_deleted = "规则已删除。"
+autosave_failed = "保存失败，请检查磁盘空间和写入权限。"
+import_read_error = "导入失败：读取错误。"
+import_parse_error = "导入失败：解析错误。"
+imported = "已导入。"
+export_write_error = "导出失败：写入错误。"
+exported = "已导出。"
+refresh_read_error = "刷新失败：读取错误。"
+refresh_parse_error = "刷新失败：解析错误。"
+profile_reloaded = "配置文件已重新加载。"
+view_refreshed = "已刷新当前页"
+no_unused = "没有未使用的应用可清除。"
+no_timers = "没有活跃的计时器。"
+log_cleared = "日志已清除。"
+font_failed = "字体加载失败；已恢复。"
+font_updated = "字体已更新。"
+emergency_done = "紧急重置完成。"
+auto_allowed_one = "已自动允许 1 个 Microsoft 签名的应用"
+auto_allowed_many = "已自动允许 %{count} 个 Microsoft 签名的应用"
+silenced = "已阻止 %{name}，不再询问"
+allowed_count = "已允许 %{name} 联网"
+connecting = "正在连接到 %{remote}"
+removed_entries = "已从配置文件中移除 %{count} 个条目。"
+purged_apps = "已清除 %{count} 个未使用的应用。"
+cleared_timers = "已结束 %{count} 项临时放行"
+skip_uac_enabled = "跳过 UAC：已启用。将来管理员用户启动时不会显示 UAC。"
+skip_uac_disabled = "跳过 UAC：已禁用。将来执行管理员操作时会显示 UAC。"
+hash_drift_one = "哈希值变更：%{name}"
+hash_drift_many = "%{count} 个应用的哈希值已变更（请查看日志）"
+filters_removed = "已移除 %{filters} 个过滤器，清除了 %{sublayers} 个子层。"
+filters_installed = "已安装 %{added} 个过滤器，跳过了 %{skipped} 个。"
+tray_blocked = "AskWall - 已阻止：%{name}"
+
+# --- 对话框标题 ---
+[dialog]
+update_available = "AskWall - 有可用更新"
+check_updates = "AskWall - 检查更新"
+confirm_bulk_delete = "确认批量删除"
+admin_required = "需要管理员权限"
+delete_rule = "删除规则"
+exit = "退出 AskWall？"
+clear_log = "清除日志"
+confirm_access = "确认联网权限"
+emergency_reset = "紧急 WFP 重置"
+about_title = "关于 AskWall"
+about_app = "AskWall"
+settings_title = "设置"
+cancel = "取消"
+properties_signed = "AskWall - 属性（由 %{signer} 签名）"
+
+# --- 对话框正文消息 ---
+[message]
+elevate_offer_body = "管理防护、记录联网事件和显示联网请求需要管理员权限。\n\n现在以管理员身份重新启动 AskWall 吗？"
+filter_update_failed = "无法完成策略更新，请检查当前保护状态和未生效的更改。"
+update_available_body = "AskWall %{latest} 已可用（您当前运行的是 %{current}）。\n\n在浏览器中打开发布页面？"
+update_uptodate_body = "当前版本：%{current}\n最新版本：%{latest}\n\n已是最新版本。"
+update_error_body = "无法连接 GitHub 检查更新。\n\n可能的原因：没有网络连接、防火墙阻止了 AskWall 的出站 HTTPS 连接，或者 GitHub API 速率限制（每小时 60 次匿名请求）。请稍后再试。"
+admin_required_body = "过滤器管理需要管理员权限。\n\n请关闭 AskWall 并从提升权限的终端重新启动\n（右键点击 → \"以管理员身份运行\"）。"
+delete_rule_confirm = "删除规则 \"%{name}\"？"
+bulk_delete_confirm = "从配置文件中移除 %{count} 个条目？\n\n此操作无法撤销。"
+exit_body = "完全退出后，联网规则仍然生效。"
+exit_plain_body = "是否退出 AskWall？"
+exit_timer_body = "临时放行可能超过设定时间，直到下次启动 AskWall 才会收回。"
+exit_timer_saved = "仍有未到期的临时放行设置。"
+exit_alerts = "新应用首次联网时将不再弹窗。"
+exit_unknown = "保护状态未能核实，已有联网规则可能仍会生效。"
+stay_tray = "留在托盘"
+exit_fully = "完全退出"
+clear_log_body = "清空日志？界面中的防火墙事件和日志文件内容都会被清空。此操作无法撤销。"
+clear_error_log_body = "要清空错误日志吗？此操作无法撤销。"
+log_location = "请选择 AskWall 数据目录下的 .log 文件。\n%{path}"
+viewer_location = "请从 Windows 或 Program Files 目录选择查看器程序（.exe）。"
+emergency_reset_body = "紧急重置将：\n\n• 移除 AskWall 已安装的所有 WFP 过滤器\n• 清空应用配置文件和用户规则列表\n• 关闭启用过滤器\n\n当 AskWall 阻止了您无法识别的内容，且需要恢复操作系统默认网络行为时，请使用此功能。更改将立即生效。是否继续？"
+allow_host = "允许整个系统宿主 %{name} 联网吗？使用它的多个服务都可能受影响。"
+allow_selection = "允许选中的 %{count} 项联网吗？"
+includes_hosts = "其中有 %{count} 个系统宿主，可能影响使用它们的多个服务。"
+blocked_notification = "已阻止：%{app}"
+
+# --- 右键菜单 ---
+[context]
+host_connections = "查看此宿主的连接"
+host_services = "查看关联服务"
+host_allow = "允许整个宿主联网"
+host_block = "阻止整个宿主（服务规则仍适用）"
+host_allow_for = "临时允许整个宿主联网"
+host_selection = "所选项目包含整个系统宿主"
+allow_selection = "允许选中的 %{count} 项联网"
+block_selection = "阻止选中的 %{count} 项联网"
+allow_for = "临时允许…"
+disable_notifications = "关闭此应用的通知"
+prevent_removal = "防止移除"
+add = "添加…"
+edit = "编辑…\tEnter"
+delete = "删除\tDel"
+check = "启用"
+uncheck = "停用"
+select_all = "全选\tCtrl+A"
+copy_row = "复制\tCtrl+C"
+copy_value = "复制“%{value}”"
+show_in_list = "在列表中查看\tEnter"
+create_rule = "新建规则…"
+close_connection = "关闭连接"
+clear_log = "清空日志\tCtrl+X"
+rules_submenu = "规则"
+apply_rule = "对该应用使用“%{name}”"
+rules_empty = "暂无规则"
+disable_timer = "结束临时允许"
+allow = "允许"
+block = "阻止"
+copy_details = "复制详情"
+properties = "属性\tEnter"
+remove_from_profile = "从配置文件中移除\tDel"
+explore = "打开文件夹\tCtrl+E"
+copy = "复制名称\tCtrl+C"
+
+# --- 托盘菜单 ---
+[tray]
+notifications_title = "联网提醒"
+logging_title = "联网日志"
+error_log_title = "错误日志"
+log_show = "查看日志"
+log_clear = "清空日志"
+about = "关于 AskWall"
+show = "显示 AskWall"
+enable_filters = "开启保护"
+disable_filters = "关闭保护"
+check_protection = "核实保护状态"
+settings = "设置..."
+exit = "退出 AskWall"
+
+# --- 首次运行向导 ---
+[wizard]
+title = "欢迎使用 AskWall"
+subtitle = "导入 simplewall 配置？"
+import_btn = "导入"
+start_fresh_btn = "全新开始"
+body = """AskWall 发现了现有的 simplewall 配置：
+
+• 路径：%{path}
+• %{apps} 个应用及其规则
+• %{rules} 条自定义规则
+
+AskWall 将导入一份规则副本，原配置和现有过滤器保持不变。开启防护前，请检查两套规则是否冲突。
+
+如果现在跳过，您可以稍后通过 文件 → 导入 来导入。"""
+
+# --- 设置分类 ---
+[settings_tab]
+general = "常规"
+appearance = "外观"
+rules = "联网规则"
+blocklist = "屏蔽列表"
+notifications = "通知"
+logging = "日志"
+
+# --- 规则编辑器标签页 ---
+[rule_editor]
+general = "常规"
+rule = "规则"
+apps = "应用"
+title = "规则编辑器"
+enable = "启用规则"
+family = "IP 版本（仅指定端口时）"
+action = "操作"
+remote = "远端"
+local = "本地"
+add = "添加"
+edit = "编辑"
+delete = "删除"
+entry = "条目"
+address_hint = "两个列表都留空时，规则适用于所有地址和端口。"
+apps_hint = "不选择应用时，规则适用于所有应用。"
+examples = "示例"
+ip_address = "IP 地址"
+cidr = "CIDR 网段"
+ip_range = "IP 地址范围"
+port = "端口"
+ipv6_port = "IPv6 地址和端口"
+multiple = "多项用英文分号分隔"
+
+# --- 协议标签 ---
+[protocol]
+any = "任意"
+tcp = "TCP"
+udp = "UDP"
+icmp = "ICMP"
+icmpv4 = "ICMPv4"
+icmpv6 = "ICMPv6"
+
+# --- 地址族标签 ---
+[version]
+any = "任意"
+ipv4 = "IPv4"
+ipv6 = "IPv6"
+
+# --- 方向标签 ---
+[direction]
+outbound = "出站"
+inbound = "入站"
+both = "双向"
+other = "其他"
+
+# --- 操作标签 ---
+[action]
+allow = "允许"
+block = "阻止"
+permit = "放行"
+
+# --- 设置页面：常规 ---
+[rc_general]
+system_language = "跟随系统"
+group_config = "常用选项"
+always_on_top = "始终置顶"
+load_on_startup = "登录时启动"
+start_minimized = "启动后最小化"
+skip_uac = "跳过\"用户帐户控制\"提示警告"
+group_language = "语言"
+select_language = "选择语言："
+
+# --- 设置页面：界面 ---
+[rc_interface]
+group_confirm = "确认"
+confirm_exit = "退出 AskWall 前确认"
+confirm_exit_timer = "临时允许仍有效时，退出前确认"
+confirm_log_clear = "清空日志前确认"
+group_tray = "托盘图标"
+tray_single_click = "单击托盘图标打开主窗口"
+
+# --- 设置页面：高亮显示 ---
+[rc_highlight]
+invalid = "文件缺失或过滤异常"
+special = "自定义规则"
+signed = "已签名应用"
+pico = "Pico 应用"
+system = "系统应用"
+connection = "有活动连接"
+undelete = "禁止移除"
+group = "高亮显示"
+hint = "双击项目更改颜色。"
+
+# --- 设置页面：规则 ---
+[rc_rules]
+group_connections = "连接"
+block_outbound = "默认阻止出站连接（本机主动发起）"
+block_inbound = "默认阻止入站连接（其他设备发起）"
+allow_loopback = "允许本机内部通信（回环）"
+allow_6to4 = "允许 IPv6 隧道（6to4）和邻居发现"
+group_security = "安全"
+stealth_mode = "减少对端口扫描的响应（隐身模式）"
+boottime_filters = "在 Windows 启动期间启用过滤"
+group_advanced = "高级"
+check_signatures = "检查应用的数字签名"
+use_hashes = "使用文件哈希值识别应用"
+resolve_addresses = "将 IP 地址解析为主机名"
+
+# --- 设置页面：屏蔽列表 ---
+[rc_blocklist]
+group_spy = "Microsoft 跟踪与遥测"
+group_update = "Microsoft Update"
+group_apps = "Microsoft 应用"
+
+# --- 设置页面：通知 ---
+[rc_notifications]
+group = "通知"
+enable = "联网提醒"
+sound = "播放提醒声音"
+fullscreen = "全屏时免打扰"
+on_tray = "在托盘附近显示提醒"
+hint = "每个应用首次联网时只提醒一次。\n关闭弹窗后，可在「应用联网 → 等待决定」中处理。"
+
+# --- 设置页面：日志记录 ---
+[rc_logging]
+group_log = "文件记录"
+enable = "将防火墙事件写入文件"
+max_size = "最大日志大小 (kB)："
+group_viewer = "日志查看器"
+group_ui = "界面记录"
+
+# --- 设置页面：排除 ---
+[rc_exclude]
+group_notif = "以下情况不提醒"
+blocklist = "屏蔽列表"
+user_rules = "自定义规则"
+group_log = "文件日志排除项"
+stealth = "隐身模式拦截的事件"
+allowed = "已允许的连接"
+
+# --- 应用属性对话框 ---
+[rc_properties]
+host_settings = "联网设置（作用于整个宿主）"
+title = "应用属性"
+path = "路径："
+comment = "备注："
+group_settings = "设置："
+enabled = "允许联网"
+silent = "关闭此应用的通知"
+save = "保存"
+close = "关闭"
+
+# --- 连接提示对话框 ---
+[error]
+profile_load = "配置读取失败，已停止启动。原文件未改动，请检查文件或恢复 .bak 备份。"
+profile_encrypted = "此配置已加密，未导入。请保留原件，继续使用原程序。"
+profile_import = "导入失败。请检查格式、规则名称及写入权限。原文件未改动。"
+save_failed = "保存失败，%{reason}"
+
+[rc_prompt]
+path = "路径"
+publisher = "发布者"
+remote = "远端地址"
+app = "应用"
+verified = "签名已验证"
+unverified = "未验证"
+unknown = "未知"
+title = "AskWall · 联网请求"
+header = "允许这个应用联网吗？"
+question = "记住这次选择。以后可在「应用联网」里修改。"
+allow = "允许联网"
+block = "阻止联网"
+
+# --- 规则编辑器对话框 ---
+[rc_editor]
+add_rule_title = "规则条目"
+save = "保存"
+close = "关闭"
+
+# --- 文件对话框过滤器 ---
+[filter]
+xml_profile = "XML 配置文件 (*.xml)"
+all_files = "所有文件 (*.*)"
+executable = "可执行文件 (*.exe)"

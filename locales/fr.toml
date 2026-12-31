@@ -1,0 +1,516 @@
+# AskWall — Fichier de langue française.
+# Toutes les clés correspondent à la structure de en.toml.
+# Seules les valeurs sont traduites ; les paramètres (%{…})
+# et raccourcis clavier restent inchangés.
+
+# --- Barre de menus ---
+[menu]
+file = "&Fichier"
+edit = "&Édition"
+view = "&Affichage"
+help = "A&ide"
+
+# --- Menu Fichier ---
+[file]
+add_app = "&Ajouter une app…\tCtrl+O"
+import = "&Importer…"
+export = "&Exporter…"
+reload_profile = "&Recharger le profil"
+exit = "&Quitter"
+
+# --- Menu Édition ---
+[edit]
+purge_unused = "Purger les apps &inutilisées"
+purge_timers = "Purger les &minuteries"
+clear_log = "&Effacer le journal"
+refresh = "&Actualiser\tF5"
+
+# --- Menu Affichage ---
+[theme]
+title = "Thème"
+system = "Selon le système"
+light = "Clair"
+dark = "Sombre"
+
+[view]
+autosize_columns = "&Ajuster les colonnes"
+filenames_only = "Afficher les &noms courts"
+show_search = "Afficher la barre de &recherche"
+layout_details = "Disposition : &Détails"
+layout_icons = "Disposition : &Icônes"
+layout_tiles = "Disposition : &Tuiles"
+icon_small = "Taille d'icône : &Petite"
+icon_large = "Taille d'icône : &Grande"
+icon_extralarge = "Taille d'icône : &Très grande"
+font = "Po&lice…"
+
+[rules]
+allow_windows_update = "Autoriser &Windows Update"
+
+[blocklist]
+disable = "&Désactiver"
+allow = "&Autoriser"
+block = "&Bloquer"
+
+# --- Menu Aide ---
+[help]
+check_updates = "&Vérifier les mises à jour"
+about = "À &propos"
+emergency_reset = "Réinitialisation &d'urgence WFP..."
+
+# --- Onglets ---
+[tab]
+apps = "Apps"
+services = "Services"
+uwp = "Applications du Store"
+blocklist = "Liste de blocage"
+system_rules = "Règles système"
+user_rules = "Règles personnalisées"
+connections = "Connexions"
+packets_log = "Événements du pare-feu"
+
+# --- En-têtes de colonnes ---
+[column]
+publisher = "Éditeur"
+app_version = "Version"
+app_kind = "Type"
+download = "Réception"
+upload = "Envoi"
+loopback_only = "Trafic interne au PC"
+speed = "Débit"
+total = "Total"
+interface = "Interface réseau"
+name = "Nom"
+added = "Ajouté"
+path = "Chemin"
+date = "Date"
+protocol = "Protocole"
+direction = "Direction"
+address_src = "Adresse (Source)"
+host_src = "Hôte (Source)"
+port_src = "Port (Source)"
+address_dst = "Adresse (Destination)"
+host_dst = "Hôte (Destination)"
+port_dst = "Port (Destination)"
+state = "État"
+filter = "Filtre"
+index = "#"
+
+# --- En-têtes de groupes ---
+[group]
+blocked = "En attente · Règles par défaut"
+pending = "En attente"
+muted = "Indécis · Notifications désactivées"
+service_policy = "Règles des services"
+host_policy = "Hôtes système · Gestion par service"
+blocked_silent = "Accès bloqué · Ne plus demander"
+timer = "Accès temporaire"
+special = "Règles personnalisées"
+allowed = "Autorisé"
+saved_block = "Enregistré · Bloquer"
+saved_allow = "Enregistré · Autoriser"
+saved_services = "Enregistré · Appliquer les règles des services"
+saved_host_policy = "Enregistré · Hôtes système (gestion par service)"
+saved_timer = "Enregistré · Autoriser temporairement"
+saved_special = "Enregistré · Règles personnalisées"
+enabled = "Activé"
+disabled = "Désactivé"
+
+# --- Info-bulles de la barre d'outils ---
+[tooltip]
+enable_filters = "Activer la protection (Ctrl+T)"
+disable_filters = "Désactiver la protection (Ctrl+T)"
+new_rule = "Créer une nouvelle règle utilisateur"
+enable_notifications = "Activer les alertes réseau"
+disable_notifications = "Désactiver les alertes réseau"
+enable_ui_log = "Consigner les événements du pare-feu dans l’application"
+refresh = "Actualiser la vue active (F5)"
+open_settings = "Ouvrir les paramètres (Ctrl+P)"
+open_log_file = "Ouvrir le fichier journal"
+clear_log = "Vider le journal"
+open_releases = "Ouvrir la page des releases GitHub"
+
+# --- Libellés de la barre d'outils ---
+[toolbar]
+search = "Rechercher (Ctrl+F)"
+protection_on = "Protection active"
+protection_off = "Protection inactive"
+protection_unknown = "Protection non vérifiée"
+notifications_on = "Alertes actives"
+notifications_off = "Alertes inactives"
+add_app = "Ajouter une appli"
+new_rule = "Nouvelle règle"
+refresh = "Actualiser"
+settings = "Paramètres"
+
+# --- Barre d'état ---
+[status]
+selection_allowed = "Accès au réseau autorisé pour les %{count} éléments sélectionnés"
+selection_blocked = "Accès au réseau bloqué pour les %{count} éléments sélectionnés"
+host_connections = "Connexions de %{name} · Effacez la recherche pour tout afficher"
+host_services = "Services utilisant %{name} · Effacez la recherche pour tout afficher"
+log_disabled = "Le journal de l’application est désactivé. Dans « Paramètres → Journaux », cochez « Consigner les événements du pare-feu dans l’application »."
+log_waiting = "En attente de nouveaux événements du pare-feu. Seuls les événements consignés pendant cette session apparaissent ici."
+log_no_matches = "Aucun événement ne correspond. Essayez un autre mot-clé ou effacez la recherche."
+log_unavailable = "Impossible de recevoir les événements du pare-feu. Vérifiez les droits d’administrateur et le service Pare-feu Windows."
+log_file_missing = "Fichier journal introuvable. Vérifiez l’enregistrement dans un fichier et le chemin dans « Paramètres → Journaux »."
+traffic_hint = "Hors trafic interne au PC"
+policy_pending = "Certaines modifications ne sont pas encore actives. Nouvelle tentative en cours."
+count = "Nombre d’éléments : %{count}"
+empty = "Aucun élément"
+install_incomplete = "Protection partielle. Éléments non appliqués : %{failed}. Vérifiez les règles et réessayez."
+local_build = "Cette version locale n’est reliée à aucune source de mises à jour d’AskWall."
+timed_allow = "Accès au réseau temporairement autorisé pour %{name}"
+review_update = "%{name} a été mis à jour. Vérifiez ses droits d’accès au réseau."
+events_unavailable = "Le journal des paquets et les notifications de connexion sont indisponibles. Lancez AskWall en tant qu’administrateur."
+filters_enabled = "Protection activée"
+filters_disabled = "Protection désactivée · Règles des applications inactives"
+filters_unknown = "Vérification impossible. Réessayez en tant qu’administrateur."
+filters_remaining = "Des filtres AskWall sont encore présents. Vérifiez à nouveau la protection."
+filters_save_failed = "L’état de la protection n’a pas été enregistré. Il peut changer au redémarrage."
+imported_simplewall = "Profil simplewall importé."
+checking_updates = "Vérification des mises à jour..."
+up_to_date = "À jour."
+update_check_failed = "Échec de la vérification des mises à jour."
+nothing_to_remove = "Rien à supprimer du profil."
+engine_failed = "Impossible d'ouvrir le moteur WFP."
+uninstall_failed = "Échec de la désinstallation des filtres."
+install_failed = "Échec de l'installation des filtres."
+app_exists = "App déjà présente dans le profil."
+app_added = "App ajoutée."
+rule_added = "Règle ajoutée."
+rule_updated = "Règle mise à jour."
+rule_deleted = "Règle supprimée."
+autosave_failed = "Échec de l’enregistrement. Vérifiez l’espace disque et les droits d’écriture."
+import_read_error = "Échec de l'import : erreur de lecture."
+import_parse_error = "Échec de l'import : erreur d'analyse."
+imported = "Importé."
+export_write_error = "Échec de l'export : erreur d'écriture."
+exported = "Exporté."
+refresh_read_error = "Échec de l'actualisation : erreur de lecture."
+refresh_parse_error = "Échec de l'actualisation : erreur d'analyse."
+profile_reloaded = "Profil rechargé."
+view_refreshed = "Vue active actualisée."
+no_unused = "Aucune app inutilisée à purger."
+no_timers = "Aucune minuterie active."
+log_cleared = "Journal effacé."
+font_failed = "Échec du chargement de la police ; rétablie."
+font_updated = "Police mise à jour."
+emergency_done = "Réinitialisation d'urgence terminée."
+auto_allowed_one = "1 app signée Microsoft autorisée automatiquement"
+auto_allowed_many = "%{count} apps signées Microsoft autorisées automatiquement"
+silenced = "Accès bloqué pour %{name}. Vous pouvez modifier ce choix dans « Apps »."
+allowed_count = "Accès au réseau autorisé pour %{name}"
+connecting = "Connexion à %{remote}"
+removed_entries = "%{count} entrées supprimées du profil."
+purged_apps = "%{count} app(s) inutilisée(s) purgée(s)."
+cleared_timers = "Autorisations temporaires révoquées : %{count}"
+skip_uac_enabled = "AskWall démarre sans invite UAC pour les administrateurs."
+skip_uac_disabled = "Les opérations d’administration nécessitent de nouveau une confirmation UAC."
+hash_drift_one = "Dérive de hash : %{name}"
+hash_drift_many = "Dérive de hash sur %{count} apps (voir le journal)"
+filters_removed = "%{filters} filtre(s) supprimé(s), %{sublayers} sous-couche(s) effacée(s)."
+filters_installed = "%{added} filtre(s) installé(s), %{skipped} ignoré(s)."
+tray_blocked = "AskWall – bloqué : %{name}"
+
+# --- Titres des boîtes de dialogue ---
+[dialog]
+update_available = "AskWall – mise à jour disponible"
+check_updates = "AskWall – Vérifier les mises à jour"
+confirm_bulk_delete = "Confirmer la suppression en masse"
+admin_required = "Administrateur requis"
+delete_rule = "Supprimer la règle"
+exit = "Quitter AskWall ?"
+clear_log = "Effacer le journal"
+confirm_access = "Confirmer l’accès au réseau"
+emergency_reset = "Réinitialisation d'urgence WFP"
+about_title = "À propos d'AskWall"
+about_app = "AskWall"
+settings_title = "Paramètres"
+cancel = "Annuler"
+properties_signed = "AskWall – Propriétés (signé par %{signer})"
+
+# --- Messages des boîtes de dialogue ---
+[message]
+elevate_offer_body = "AskWall a besoin des droits d’administrateur pour gérer la protection, recevoir les événements réseau et afficher les demandes de connexion.\n\nRedémarrer AskWall en tant qu’administrateur maintenant ?"
+filter_update_failed = "Impossible d’appliquer la stratégie. Vérifiez l’état de la protection et les modifications en attente."
+update_available_body = "AskWall %{latest} est disponible (vous utilisez %{current}).\n\nOuvrir la page des releases dans votre navigateur ?"
+update_uptodate_body = "Version actuelle : %{current}\nDernière version : %{latest}\n\nDéjà à jour."
+update_error_body = "Impossible de contacter GitHub pour vérifier les mises à jour.\n\nCauses possibles : pas d'internet, le pare-feu bloque les connexions HTTPS sortantes d'AskWall, ou la limite de débit de l'API GitHub (60 requêtes anonymes par heure). Réessayez plus tard."
+admin_required_body = "La gestion des filtres nécessite les droits d’administrateur.\n\nRelancez AskWall avec l’option « Exécuter en tant qu’administrateur »."
+delete_rule_confirm = "Supprimer la règle « %{name} » ?"
+bulk_delete_confirm = "Supprimer %{count} entrées du profil ?\n\nCette action est irréversible."
+exit_body = "Les règles réseau actuelles resteront en vigueur après la fermeture."
+exit_plain_body = "Quitter AskWall ?"
+exit_timer_body = "L’accès temporaire peut dépasser la durée prévue et se prolonger jusqu’au prochain démarrage d’AskWall."
+exit_timer_saved = "Certaines autorisations temporaires enregistrées ne sont pas encore arrivées à échéance."
+exit_alerts = "Une fois AskWall fermé, les alertes de première connexion cesseront."
+exit_unknown = "Impossible de vérifier l’état de la protection. Les règles réseau peuvent rester en vigueur."
+stay_tray = "Rester en arrière-plan"
+exit_fully = "Quitter complètement"
+clear_log_body = "Effacer le journal ? Les événements affichés et le contenu du fichier journal seront définitivement effacés."
+clear_error_log_body = "Vider le journal des erreurs ? Cette action est irréversible."
+log_location = "Sélectionnez un fichier .log dans le dossier de données d’AskWall.\n%{path}"
+viewer_location = "Sélectionnez une visionneuse (.exe) dans le dossier Windows ou Program Files."
+emergency_reset_body = "La réinitialisation d’urgence supprime tous les filtres WFP installés par AskWall, vide les listes des applications et des règles personnalisées et désactive la protection.\n\nCes changements prennent effet immédiatement. Continuer ?"
+allow_host = "Autoriser l’accès au réseau pour tout le processus hôte système %{name} ? Plusieurs services qui l’utilisent pourraient être affectés."
+allow_selection = "Autoriser l’accès au réseau pour les %{count} éléments sélectionnés ?"
+includes_hosts = "Autoriser les processus hôtes système sélectionnés (%{count}) peut affecter plusieurs services."
+blocked_notification = "Bloqué : %{app}"
+
+# --- Menu contextuel ---
+[context]
+host_connections = "Voir les connexions de ce processus hôte"
+host_services = "Voir les services associés"
+host_allow = "Autoriser l’accès au réseau pour tout le processus hôte"
+host_block = "Bloquer tout le processus hôte (les règles des services restent en vigueur)"
+host_allow_for = "Autoriser temporairement tout le processus hôte"
+host_selection = "La sélection inclut un processus hôte système entier"
+allow_selection = "Autoriser l’accès au réseau pour les %{count} éléments sélectionnés"
+block_selection = "Bloquer l’accès au réseau pour les %{count} éléments sélectionnés"
+allow_for = "Autoriser pendant…"
+disable_notifications = "Désactiver les notifications"
+prevent_removal = "Empêcher la suppression"
+add = "Ajouter…"
+edit = "Modifier…\tEnter"
+delete = "Supprimer\tDel"
+check = "Cocher"
+uncheck = "Décocher"
+select_all = "Tout sélectionner\tCtrl+A"
+copy_row = "Copier\tCtrl+C"
+copy_value = "Copier « %{value} »"
+show_in_list = "Afficher dans la liste\tEnter"
+create_rule = "Créer une règle…"
+close_connection = "Fermer la connexion"
+clear_log = "Vider le journal\tCtrl+X"
+rules_submenu = "Règles"
+apply_rule = "Appliquer « %{name} » à cette application"
+rules_empty = "Aucune règle"
+disable_timer = "Désactiver le minuteur"
+allow = "Autoriser"
+block = "Bloquer"
+copy_details = "&Copier les détails"
+properties = "Propriétés\tEnter"
+remove_from_profile = "Supprimer du profil\tDel"
+explore = "Explorer (ouvrir le dossier)\tCtrl+E"
+copy = "Copier le nom\tCtrl+C"
+
+# --- Menu de la zone de notification ---
+[tray]
+notifications_title = "Alertes réseau"
+logging_title = "Journal du pare-feu"
+error_log_title = "Journal des erreurs"
+log_show = "Afficher le journal"
+log_clear = "Vider le journal"
+about = "À propos d’AskWall"
+show = "Afficher AskWall"
+enable_filters = "Activer la protection"
+disable_filters = "Désactiver la protection"
+check_protection = "Vérifier la protection"
+settings = "Paramètres..."
+exit = "Quitter AskWall"
+
+# --- Assistant de premier lancement ---
+[wizard]
+title = "Bienvenue dans AskWall"
+subtitle = "Importer la configuration simplewall ?"
+import_btn = "Importer"
+start_fresh_btn = "Démarrer sans importer"
+body = """AskWall a trouvé un profil simplewall.
+
+• Chemin : %{path}
+• Applications avec des règles : %{apps}
+• Règles personnalisées : %{rules}
+
+AskWall importe une copie de vos règles. La configuration d’origine et les filtres actifs restent inchangés. Avant d’activer la protection, vérifiez si certaines règles se chevauchent.
+
+Vous pourrez aussi importer ce profil plus tard via Fichier → Importer."""
+
+
+
+
+# --- Catégories de paramètres ---
+[settings_tab]
+general = "Général"
+appearance = "Apparence"
+rules = "Règles réseau"
+blocklist = "Liste de blocage"
+notifications = "Notifications"
+logging = "Journaux"
+
+# --- Onglets de l'éditeur de règles ---
+[rule_editor]
+general = "Général"
+rule = "Règle"
+apps = "Apps"
+title = "Éditeur de règles"
+enable = "Activer la règle"
+family = "Version IP (ports seuls)"
+action = "Action"
+remote = "Distant"
+local = "Local"
+add = "Ajouter"
+edit = "Modifier"
+delete = "Supprimer"
+entry = "Entrée"
+address_hint = "Si les deux listes sont vides, la règle s’applique à toutes les adresses et à tous les ports."
+apps_hint = "Sans sélection, la règle s’applique à toutes les applications."
+examples = "Exemples"
+ip_address = "Adresse IP"
+cidr = "Bloc CIDR"
+ip_range = "Plage d’adresses IP"
+port = "Port"
+ipv6_port = "Adresse IPv6 avec port"
+multiple = "Entrées séparées par des points-virgules"
+
+# --- Protocoles ---
+[protocol]
+any = "Tous"
+tcp = "TCP"
+udp = "UDP"
+icmp = "ICMP"
+icmpv4 = "ICMPv4"
+icmpv6 = "ICMPv6"
+
+# --- Famille d'adresses ---
+[version]
+any = "Tous"
+ipv4 = "IPv4"
+ipv6 = "IPv6"
+
+# --- Direction ---
+[direction]
+outbound = "Sortant"
+inbound = "Entrant"
+both = "Les deux"
+other = "Autre"
+
+# --- Action ---
+[action]
+allow = "Autoriser"
+block = "Bloquer"
+permit = "Permettre"
+
+# --- Page Paramètres : Général ---
+[rc_general]
+system_language = "Utiliser la langue du système"
+group_config = "Configuration générale"
+always_on_top = "Toujours au premier plan"
+load_on_startup = "Démarrer à l’ouverture de session"
+start_minimized = "Démarrer en mode réduit"
+skip_uac = "Démarrage sans invite UAC"
+group_language = "Langue"
+select_language = "Sélectionner la langue :"
+
+# --- Page Paramètres : Interface ---
+[rc_interface]
+group_confirm = "Confirmations"
+confirm_exit = "Afficher le dialogue de confirmation à la fermeture"
+confirm_exit_timer = "Confirmer la fermeture si un minuteur est actif"
+confirm_log_clear = "Confirmer l'effacement du fichier journal"
+group_tray = "Icône de la zone de notification"
+tray_single_click = "Simple clic sur l'icône pour ouvrir"
+
+# --- Page Paramètres : Mise en évidence ---
+[rc_highlight]
+invalid = "Non valide (fichier introuvable ou erreur de filtre)"
+special = "Règles personnalisées"
+signed = "Application signée"
+pico = "Application Pico"
+system = "Application système"
+connection = "Connexions réseau actives"
+undelete = "Suppression interdite"
+group = "Mise en évidence"
+hint = "Double-cliquez sur un élément pour le modifier."
+
+# --- Page Paramètres : Règles ---
+[rc_rules]
+group_connections = "Connexions"
+block_outbound = "Bloquer les connexions sortantes par défaut"
+block_inbound = "Bloquer les connexions entrantes par défaut"
+allow_loopback = "Autoriser les connexions internes à ce PC (bouclage)"
+allow_6to4 = "Autoriser les tunnels IPv6 (6to4) et la découverte des voisins"
+group_security = "Sécurité"
+stealth_mode = "Empêcher le balayage de ports (mode furtif)"
+boottime_filters = "Activer les filtres au démarrage"
+group_advanced = "Avancé"
+check_signatures = "Vérifier les signatures numériques des apps"
+use_hashes = "Utiliser les hashes de fichiers pour l'identification des apps"
+resolve_addresses = "Résoudre les adresses réseau"
+
+# --- Page Paramètres : Liste de blocage ---
+[rc_blocklist]
+group_spy = "Espionnage et télémétrie Microsoft"
+group_update = "Microsoft Update"
+group_apps = "Applications Microsoft"
+
+# --- Page Paramètres : Notifications ---
+[rc_notifications]
+group = "Notifications"
+enable = "Alertes réseau"
+sound = "Activer le son des notifications"
+fullscreen = "Couper les notifications en plein écran"
+on_tray = "Afficher les alertes près de la zone de notification"
+hint = "Une seule alerte à la première connexion de chaque application.\nSi vous la fermez, décidez plus tard dans Apps → En attente."
+
+# --- Page Paramètres : Journalisation ---
+[rc_logging]
+group_log = "Journal dans un fichier"
+enable = "Enregistrer les événements du pare-feu dans un fichier"
+max_size = "Taille maximale du journal (ko) :"
+group_viewer = "Visionneuse du journal"
+group_ui = "Journal dans l’application"
+
+# --- Page Paramètres : Exclusions ---
+[rc_exclude]
+group_notif = "Ne pas me notifier pour"
+blocklist = "liste de blocage"
+user_rules = "règles utilisateur"
+group_log = "Exclure du fichier journal"
+stealth = "Événements bloqués par le mode furtif"
+allowed = "connexions autorisées"
+
+# --- Dialogue Propriétés de l'app ---
+[rc_properties]
+host_settings = "Paramètres réseau pour tout le processus hôte"
+title = "Propriétés de l'app"
+path = "Chemin :"
+comment = "Commentaire :"
+group_settings = "Paramètres :"
+enabled = "Autoriser l’accès au réseau"
+silent = "Couper les notifications de cette application"
+save = "Enregistrer"
+close = "Fermer"
+
+# --- Dialogue de demande de connexion ---
+[rc_prompt]
+path = "Chemin"
+publisher = "Éditeur"
+remote = "Adresse"
+app = "Application"
+verified = "Signature vérifiée"
+unverified = "Non vérifié"
+unknown = "Inconnu"
+title = "AskWall · Demande de connexion"
+header = "Autoriser l’accès au réseau ?"
+question = "Votre choix sera enregistré. Modifiez-le dans Applications."
+allow = "Autoriser"
+block = "Bloquer"
+
+# --- Dialogue de l'éditeur de règles ---
+[rc_editor]
+add_rule_title = "Entrée de règle"
+save = "Enregistrer"
+close = "Fermer"
+
+# --- Filtres de fichiers ---
+[filter]
+xml_profile = "Profil XML (*.xml)"
+all_files = "Tous les fichiers (*.*)"
+executable = "Exécutable (*.exe)"
+
+[error]
+profile_load = "Impossible de lire le profil. Le démarrage a été interrompu. Vérifiez le fichier ou restaurez sa sauvegarde .bak."
+profile_encrypted = "Le profil chiffré est resté intact. Continuez à utiliser l’application d’origine pour le moment."
+profile_import = "Échec de l’importation. Vérifiez le format, le nom des règles et les droits d’écriture. Le fichier source reste intact."
+save_failed = "Échec de l’enregistrement. %{reason}"

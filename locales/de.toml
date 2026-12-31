@@ -1,0 +1,516 @@
+# AskWall — Deutsche Sprachdatei.
+# Alle Schlüssel entsprechen der Struktur von en.toml.
+# Nur die Werte sind übersetzt; Platzhalter (%{…}) und
+# Tastenkürzel bleiben unverändert.
+
+# --- Menüleiste ---
+[menu]
+file = "&Datei"
+edit = "&Bearbeiten"
+view = "&Ansicht"
+help = "&Hilfe"
+
+# --- Datei-Menü ---
+[file]
+add_app = "&App hinzufügen…\tCtrl+O"
+import = "&Importieren…"
+export = "&Exportieren…"
+reload_profile = "&Profil neu laden"
+exit = "&Beenden"
+
+# --- Bearbeiten-Menü ---
+[edit]
+purge_unused = "&Unbenutzte Apps entfernen"
+purge_timers = "&Timer entfernen"
+clear_log = "Protokoll &löschen"
+refresh = "&Aktualisieren\tF5"
+
+# --- Ansicht-Menü ---
+[theme]
+title = "Design"
+system = "Systemeinstellung"
+light = "Hell"
+dark = "Dunkel"
+
+[view]
+autosize_columns = "Spaltenbreite &anpassen"
+filenames_only = "Kurze &Namen anzeigen"
+show_search = "&Suchleiste anzeigen"
+layout_details = "Layout: &Details"
+layout_icons = "Layout: &Symbole"
+layout_tiles = "Layout: &Kacheln"
+icon_small = "Symbolgröße: &Klein"
+icon_large = "Symbolgröße: &Groß"
+icon_extralarge = "Symbolgröße: &Extragroß"
+font = "Schrift&art…"
+
+[rules]
+allow_windows_update = "&Windows Update zulassen"
+
+[blocklist]
+disable = "&Deaktivieren"
+allow = "&Zulassen"
+block = "&Blockieren"
+
+# --- Hilfe-Menü ---
+[help]
+check_updates = "Nach &Updates suchen"
+about = "Ü&ber"
+emergency_reset = "&Notfall-WFP-Reset..."
+
+# --- Tab-Beschriftungen ---
+[tab]
+apps = "Apps"
+services = "Dienste"
+uwp = "Store-Apps"
+blocklist = "Sperrliste"
+system_rules = "Systemregeln"
+user_rules = "Eigene Regeln"
+connections = "Verbindungen"
+packets_log = "Firewall-Ereignisse"
+
+# --- Spaltenüberschriften ---
+[column]
+publisher = "Herausgeber"
+app_version = "Version"
+app_kind = "Typ"
+download = "Download"
+upload = "Upload"
+loopback_only = "PC-interner Verkehr"
+speed = "Geschwindigkeit"
+total = "Gesamt"
+interface = "Netzwerkschnittstelle"
+name = "Name"
+added = "Hinzugefügt"
+path = "Pfad"
+date = "Datum"
+protocol = "Protokoll"
+direction = "Richtung"
+address_src = "Adresse (Quelle)"
+host_src = "Host (Quelle)"
+port_src = "Port (Quelle)"
+address_dst = "Adresse (Ziel)"
+host_dst = "Host (Ziel)"
+port_dst = "Port (Ziel)"
+state = "Status"
+filter = "Filter"
+index = "#"
+
+# --- Gruppenüberschriften ---
+[group]
+blocked = "Ausstehend · Standardregeln gelten"
+pending = "Ausstehend"
+muted = "Offen · Benachrichtigungen stumm"
+service_policy = "Dienstregeln gelten"
+host_policy = "Systemhosts · Verwaltung pro Dienst"
+blocked_silent = "Blockiert · Keine weiteren Nachfragen"
+timer = "Vorübergehender Zugriff"
+special = "Eigene Regeln"
+allowed = "Zugelassen"
+saved_block = "Gespeichert · Blockieren"
+saved_allow = "Gespeichert · Zulassen"
+saved_services = "Gespeichert · Dienstregeln anwenden"
+saved_host_policy = "Gespeichert · Systemhosts (Verwaltung pro Dienst)"
+saved_timer = "Gespeichert · Vorübergehend zulassen"
+saved_special = "Gespeichert · Eigene Regeln"
+enabled = "Aktiviert"
+disabled = "Deaktiviert"
+
+# --- Symbolleisten-Tooltips ---
+[tooltip]
+enable_filters = "Schutz einschalten (Ctrl+T)"
+disable_filters = "Schutz ausschalten (Ctrl+T)"
+new_rule = "Neue Benutzerregel erstellen"
+enable_notifications = "Verbindungshinweise einschalten"
+disable_notifications = "Verbindungshinweise ausschalten"
+enable_ui_log = "Firewall-Ereignisse in der App protokollieren"
+refresh = "Aktuelle Ansicht aktualisieren (F5)"
+open_settings = "Einstellungen öffnen (Ctrl+P)"
+open_log_file = "Protokolldatei öffnen"
+clear_log = "Protokoll leeren"
+open_releases = "GitHub-Releases-Seite öffnen"
+
+# --- Symbolleisten-Beschriftungen ---
+[toolbar]
+search = "Suchen (Ctrl+F)"
+protection_on = "Schutz an"
+protection_off = "Schutz aus"
+protection_unknown = "Schutz ungeprüft"
+notifications_on = "Hinweise an"
+notifications_off = "Hinweise aus"
+add_app = "App hinzufügen"
+new_rule = "Neue Regel"
+refresh = "Aktualisieren"
+settings = "Einstellungen"
+
+# --- Statusleiste ---
+[status]
+selection_allowed = "Netzwerkzugriff für %{count} ausgewählte Einträge zugelassen"
+selection_blocked = "Netzwerkzugriff für %{count} ausgewählte Einträge blockiert"
+host_connections = "Verbindungen von %{name} · Suche leeren, um alle anzuzeigen"
+host_services = "Dienste mit %{name} · Suche leeren, um alle anzuzeigen"
+log_disabled = "Die Protokollierung in der App ist aus. Aktivieren Sie unter „Einstellungen → Protokolle“ die Option „Firewall-Ereignisse in der App protokollieren“."
+log_waiting = "Warten auf neue Firewall-Ereignisse. Hier sehen Sie nur Ereignisse aus der aktuellen Sitzung."
+log_no_matches = "Keine passenden Ereignisse. Ändern oder löschen Sie den Suchbegriff."
+log_unavailable = "Firewall-Ereignisse können nicht empfangen werden. Prüfen Sie die Administratorrechte und den Windows-Firewalldienst."
+log_file_missing = "Protokolldatei nicht gefunden. Prüfen Sie unter „Einstellungen → Protokolle“ die Dateiprotokollierung und den Pfad."
+traffic_hint = "Ohne PC-internen Verkehr"
+policy_pending = "Einige Änderungen sind noch nicht aktiv. Neuer Versuch läuft."
+count = "Einträge gesamt: %{count}"
+empty = "Keine Einträge"
+install_incomplete = "Schutz unvollständig. Nicht angewendete Einträge: %{failed}. Prüfen Sie die Regeln und versuchen Sie es erneut."
+local_build = "Diese lokale Version ist mit keiner Updatequelle für AskWall verbunden."
+timed_allow = "Netzwerkzugriff für %{name} vorübergehend erlaubt"
+review_update = "%{name} wurde aktualisiert. Prüfen Sie den Netzwerkzugriff."
+events_unavailable = "Paketprotokoll und Verbindungshinweise sind nicht verfügbar. Starten Sie AskWall als Administrator."
+filters_enabled = "Schutz aktiv"
+filters_disabled = "Schutz aus · App-Regeln sind inaktiv"
+filters_unknown = "Schutzstatus nicht prüfbar. Versuchen Sie es erneut als Administrator."
+filters_remaining = "AskWall-Filter sind noch vorhanden. Prüfen Sie den Schutzstatus erneut."
+filters_save_failed = "Schutzstatus nicht gespeichert. Er kann sich nach dem Neustart ändern."
+imported_simplewall = "simplewall-Profil importiert."
+checking_updates = "Suche nach Updates..."
+up_to_date = "Aktuell."
+update_check_failed = "Update-Prüfung fehlgeschlagen."
+nothing_to_remove = "Nichts zum Entfernen aus dem Profil."
+engine_failed = "WFP-Engine konnte nicht geöffnet werden."
+uninstall_failed = "Filter-Deinstallation fehlgeschlagen."
+install_failed = "Filter-Installation fehlgeschlagen."
+app_exists = "App bereits im Profil vorhanden."
+app_added = "App hinzugefügt."
+rule_added = "Regel hinzugefügt."
+rule_updated = "Regel aktualisiert."
+rule_deleted = "Regel gelöscht."
+autosave_failed = "Speichern fehlgeschlagen. Prüfen Sie Speicherplatz und Schreibrechte."
+import_read_error = "Import fehlgeschlagen: Lesefehler."
+import_parse_error = "Import fehlgeschlagen: Analysefehler."
+imported = "Importiert."
+export_write_error = "Export fehlgeschlagen: Schreibfehler."
+exported = "Exportiert."
+refresh_read_error = "Aktualisierung fehlgeschlagen: Lesefehler."
+refresh_parse_error = "Aktualisierung fehlgeschlagen: Analysefehler."
+profile_reloaded = "Profil neu geladen."
+view_refreshed = "Aktuelle Ansicht aktualisiert."
+no_unused = "Keine unbenutzten Apps zum Entfernen."
+no_timers = "Keine aktiven Timer."
+log_cleared = "Protokoll gelöscht."
+font_failed = "Schriftart konnte nicht geladen werden; zurückgesetzt."
+font_updated = "Schriftart aktualisiert."
+emergency_done = "Notfall-Reset abgeschlossen."
+auto_allowed_one = "1 Microsoft-signierte App automatisch zugelassen"
+auto_allowed_many = "%{count} Microsoft-signierte Apps automatisch zugelassen"
+silenced = "%{name} blockiert. In „Apps“ können Sie dies ändern."
+allowed_count = "Netzwerkzugriff für %{name} erlaubt"
+connecting = "Verbinde mit %{remote}"
+removed_entries = "%{count} Einträge aus dem Profil entfernt."
+purged_apps = "%{count} unbenutzte App(s) entfernt."
+cleared_timers = "Beendete temporäre Freigaben: %{count}"
+skip_uac_enabled = "AskWall startet für Administratoren ohne UAC-Abfrage."
+skip_uac_disabled = "Für Administratoraktionen gilt wieder die UAC-Abfrage."
+hash_drift_one = "Hash-Abweichung: %{name}"
+hash_drift_many = "Hash-Abweichung bei %{count} Apps (siehe Protokoll)"
+filters_removed = "%{filters} Filter entfernt, %{sublayers} Sublayer gelöscht."
+filters_installed = "%{added} Filter installiert, %{skipped} übersprungen."
+tray_blocked = "AskWall – blockiert: %{name}"
+
+# --- Dialogtitel ---
+[dialog]
+update_available = "AskWall – Update verfügbar"
+check_updates = "AskWall – Nach Updates suchen"
+confirm_bulk_delete = "Massenlöschung bestätigen"
+admin_required = "Administrator erforderlich"
+delete_rule = "Regel löschen"
+exit = "AskWall beenden?"
+clear_log = "Protokoll löschen"
+confirm_access = "Netzwerkzugriff bestätigen"
+emergency_reset = "Notfall-WFP-Reset"
+about_title = "Über AskWall"
+about_app = "AskWall"
+settings_title = "Einstellungen"
+cancel = "Abbrechen"
+properties_signed = "AskWall – Eigenschaften (signiert von %{signer})"
+
+# --- Dialognachrichten ---
+[message]
+elevate_offer_body = "AskWall benötigt Administratorrechte, um den Schutz zu verwalten, Netzwerkereignisse zu empfangen und Verbindungsanfragen anzuzeigen.\n\nAskWall jetzt als Administrator neu starten?"
+filter_update_failed = "Die Richtlinie konnte nicht angewendet werden. Prüfen Sie den Schutzstatus und die ausstehenden Änderungen."
+update_available_body = "AskWall %{latest} ist verfügbar (Sie verwenden %{current}).\n\nReleases-Seite im Browser öffnen?"
+update_uptodate_body = "Aktuelle Version: %{current}\nNeueste Version: %{latest}\n\nBereits auf dem neuesten Stand."
+update_error_body = "GitHub konnte nicht erreicht werden, um nach Updates zu suchen.\n\nMögliche Ursachen: kein Internet, die Firewall blockiert ausgehende HTTPS-Verbindungen von AskWall, oder das API-Rate-Limit von GitHub (60 anonyme Anfragen pro Stunde). Versuchen Sie es später erneut."
+admin_required_body = "Zum Verwalten der Filter sind Administratorrechte erforderlich.\n\nStarten Sie AskWall über „Als Administrator ausführen“ neu."
+delete_rule_confirm = "Regel \"%{name}\" löschen?"
+bulk_delete_confirm = "%{count} Einträge aus dem Profil entfernen?\n\nDies kann nicht rückgängig gemacht werden."
+exit_body = "Die bisherigen Netzwerkregeln bleiben nach dem Beenden aktiv."
+exit_plain_body = "AskWall beenden?"
+exit_timer_body = "Vorübergehender Zugriff kann über die Frist hinaus bis zum nächsten Start von AskWall bestehen bleiben."
+exit_timer_saved = "Für gespeicherte temporäre Zugriffe laufen noch Fristen."
+exit_alerts = "Nach dem Beenden erscheinen keine Hinweise mehr beim ersten Verbindungsversuch."
+exit_unknown = "Der Schutzstatus konnte nicht geprüft werden. Die Netzwerkregeln gelten möglicherweise weiterhin."
+stay_tray = "Im Infobereich bleiben"
+exit_fully = "Ganz beenden"
+clear_log_body = "Protokoll leeren? Die angezeigten Ereignisse und der Inhalt der Protokolldatei werden unwiderruflich gelöscht."
+clear_error_log_body = "Fehlerprotokoll leeren? Dies kann nicht rückgängig gemacht werden."
+log_location = "Wählen Sie eine .log-Datei im Datenordner von AskWall aus.\n%{path}"
+viewer_location = "Wählen Sie ein Anzeigeprogramm (.exe) im Ordner Windows oder Program Files aus."
+emergency_reset_body = "Durch den Notfall-Reset werden alle von AskWall installierten WFP-Filter entfernt, die Listen der Apps und eigenen Regeln geleert und der Schutz ausgeschaltet.\n\nDie Änderungen gelten sofort. Fortfahren?"
+allow_host = "Netzwerkzugriff für den gesamten Systemhostprozess %{name} zulassen? Dies kann mehrere Dienste betreffen, die ihn nutzen."
+allow_selection = "Netzwerkzugriff für alle %{count} ausgewählten Einträge zulassen?"
+includes_hosts = "Die Freigabe der ausgewählten Systemhostprozesse (%{count}) kann mehrere Dienste betreffen."
+blocked_notification = "Blockiert: %{app}"
+
+# --- Kontextmenü ---
+[context]
+host_connections = "Verbindungen dieses Hostprozesses anzeigen"
+host_services = "Zugehörige Dienste anzeigen"
+host_allow = "Netzwerkzugriff für den gesamten Hostprozess zulassen"
+host_block = "Gesamten Hostprozess blockieren (Dienstregeln gelten weiter)"
+host_allow_for = "Gesamten Hostprozess vorübergehend zulassen"
+host_selection = "Die Auswahl umfasst einen ganzen Systemhostprozess"
+allow_selection = "Netzwerkzugriff für %{count} ausgewählte Einträge zulassen"
+block_selection = "Netzwerkzugriff für %{count} ausgewählte Einträge blockieren"
+allow_for = "Vorübergehend zulassen…"
+disable_notifications = "Benachrichtigungen deaktivieren"
+prevent_removal = "Entfernen verhindern"
+add = "Hinzufügen…"
+edit = "Bearbeiten…\tEnter"
+delete = "Löschen\tDel"
+check = "Aktivieren"
+uncheck = "Deaktivieren"
+select_all = "Alles auswählen\tCtrl+A"
+copy_row = "Kopieren\tCtrl+C"
+copy_value = "„%{value}“ kopieren"
+show_in_list = "In Liste anzeigen\tEnter"
+create_rule = "Regel erstellen…"
+close_connection = "Verbindung schließen"
+clear_log = "Protokoll leeren\tCtrl+X"
+rules_submenu = "Regeln"
+apply_rule = "„%{name}“ auf diese App anwenden"
+rules_empty = "Keine Regeln"
+disable_timer = "Timer deaktivieren"
+allow = "Zulassen"
+block = "Blockieren"
+copy_details = "&Details kopieren"
+properties = "Eigenschaften\tEnter"
+remove_from_profile = "Aus Profil entfernen\tDel"
+explore = "Explorer (Ordner öffnen)\tCtrl+E"
+copy = "Name kopieren\tCtrl+C"
+
+# --- Tray-Menü ---
+[tray]
+notifications_title = "Verbindungshinweise"
+logging_title = "Firewall-Protokoll"
+error_log_title = "Fehlerprotokoll"
+log_show = "Protokoll anzeigen"
+log_clear = "Protokoll leeren"
+about = "Über AskWall"
+show = "AskWall anzeigen"
+enable_filters = "Schutz einschalten"
+disable_filters = "Schutz ausschalten"
+check_protection = "Schutzstatus prüfen"
+settings = "Einstellungen..."
+exit = "AskWall beenden"
+
+# --- Erststart-Assistent ---
+[wizard]
+title = "Willkommen bei AskWall"
+subtitle = "simplewall-Konfiguration importieren?"
+import_btn = "Importieren"
+start_fresh_btn = "Ohne Import starten"
+body = """AskWall hat ein simplewall-Profil gefunden.
+
+• Pfad: %{path}
+• Apps mit Regeln: %{apps}
+• Eigene Regeln: %{rules}
+
+AskWall importiert eine Kopie Ihrer Regeln. Die ursprüngliche Konfiguration und die aktiven Filter bleiben unverändert. Prüfen Sie vor dem Einschalten des Schutzes, ob sich Regeln überschneiden.
+
+Sie können das Profil auch später über Datei → Importieren einlesen."""
+
+
+
+
+# --- Einstellungen ---
+[settings_tab]
+general = "Allgemein"
+appearance = "Darstellung"
+rules = "Netzwerkregeln"
+blocklist = "Sperrliste"
+notifications = "Benachrichtigungen"
+logging = "Protokolle"
+
+# --- Regeleditor-Tabs ---
+[rule_editor]
+general = "Allgemein"
+rule = "Regel"
+apps = "Apps"
+title = "Regeleditor"
+enable = "Regel aktivieren"
+family = "IP-Version (nur Ports)"
+action = "Aktion"
+remote = "Gegenstelle"
+local = "Lokal"
+add = "Hinzufügen"
+edit = "Bearbeiten"
+delete = "Löschen"
+entry = "Eintrag"
+address_hint = "Sind beide Listen leer, gilt die Regel für alle Adressen und Ports."
+apps_hint = "Ohne Auswahl gilt die Regel für alle Apps."
+examples = "Beispiele"
+ip_address = "IP-Adresse"
+cidr = "CIDR-Block"
+ip_range = "IP-Bereich"
+port = "Port"
+ipv6_port = "IPv6-Adresse mit Port"
+multiple = "Mehrere Einträge mit Semikolon trennen"
+
+# --- Protokoll-Labels ---
+[protocol]
+any = "Alle"
+tcp = "TCP"
+udp = "UDP"
+icmp = "ICMP"
+icmpv4 = "ICMPv4"
+icmpv6 = "ICMPv6"
+
+# --- Adressfamilie ---
+[version]
+any = "Alle"
+ipv4 = "IPv4"
+ipv6 = "IPv6"
+
+# --- Richtung ---
+[direction]
+outbound = "Ausgehend"
+inbound = "Eingehend"
+both = "Beide"
+other = "Andere"
+
+# --- Aktion ---
+[action]
+allow = "Zulassen"
+block = "Blockieren"
+permit = "Erlauben"
+
+# --- Einstellungsseite: Allgemein ---
+[rc_general]
+system_language = "Systemsprache verwenden"
+group_config = "Allgemeine Konfiguration"
+always_on_top = "Immer im Vordergrund"
+load_on_startup = "Bei der Anmeldung starten"
+start_minimized = "Minimiert starten"
+skip_uac = "Start ohne UAC-Abfrage"
+group_language = "Sprache"
+select_language = "Sprache auswählen:"
+
+# --- Einstellungsseite: Oberfläche ---
+[rc_interface]
+group_confirm = "Bestätigungen"
+confirm_exit = "Bestätigungsdialog beim Beenden anzeigen"
+confirm_exit_timer = "Bestätigungsdialog beim Beenden anzeigen, wenn Timer aktiv"
+confirm_log_clear = "Bestätigung beim Löschen der Protokolldatei"
+group_tray = "Tray-Symbol"
+tray_single_click = "Einfacher Klick auf Tray-Symbol zum Öffnen"
+
+# --- Einstellungsseite: Hervorhebung ---
+[rc_highlight]
+invalid = "Ungültig (Datei fehlt oder Filterfehler)"
+special = "Benutzerdefinierte Regeln"
+signed = "Signierte App"
+pico = "Pico-App"
+system = "System-App"
+connection = "Aktive Netzwerkverbindungen"
+undelete = "Vor Entfernen geschützt"
+group = "Hervorhebung"
+hint = "Doppelklicken Sie auf einen Eintrag, um ihn zu ändern."
+
+# --- Einstellungsseite: Regeln ---
+[rc_rules]
+group_connections = "Verbindungen"
+block_outbound = "Ausgehende Verbindungen standardmäßig blockieren"
+block_inbound = "Eingehende Verbindungen standardmäßig blockieren"
+allow_loopback = "Lokale Verbindungen auf diesem PC zulassen (Loopback)"
+allow_6to4 = "IPv6-Tunnel (6to4) und Nachbarerkennung zulassen"
+group_security = "Sicherheit"
+stealth_mode = "Port-Scanning verhindern (Stealth-Modus)"
+boottime_filters = "Bootzeit-Filter aktivieren"
+group_advanced = "Erweitert"
+check_signatures = "Apps auf digitale Signaturen prüfen"
+use_hashes = "Datei-Hashes zur App-Identifikation verwenden"
+resolve_addresses = "Netzwerkadressen auflösen"
+
+# --- Einstellungsseite: Sperrliste ---
+[rc_blocklist]
+group_spy = "Microsoft-Spionage und Telemetrie"
+group_update = "Microsoft Update"
+group_apps = "Microsoft-Anwendungen"
+
+# --- Einstellungsseite: Benachrichtigungen ---
+[rc_notifications]
+group = "Benachrichtigungen"
+enable = "Verbindungshinweise"
+sound = "Benachrichtigungston aktivieren"
+fullscreen = "Benachrichtigungen im Vollbildmodus stummschalten"
+on_tray = "Benachrichtigungsfenster im Tray anzeigen"
+hint = "Beim ersten Verbindungsversuch fragt AskWall nur einmal.\nSpäter entscheiden Sie unter Apps → Ausstehend."
+
+# --- Einstellungsseite: Protokollierung ---
+[rc_logging]
+group_log = "Dateiprotokoll"
+enable = "Firewall-Ereignisse in einer Datei speichern"
+max_size = "Maximale Protokollgröße (kB):"
+group_viewer = "Protokollbetrachter"
+group_ui = "Anzeige in der App"
+
+# --- Einstellungsseite: Ausnahmen ---
+[rc_exclude]
+group_notif = "Ausnahmen für Benachrichtigungen"
+blocklist = "Sperrliste"
+user_rules = "Benutzerregeln"
+group_log = "Von der Protokolldatei ausschließen"
+stealth = "Im Tarnmodus blockierte Ereignisse"
+allowed = "zugelassene Verbindungen"
+
+# --- App-Eigenschaften-Dialog ---
+[rc_properties]
+host_settings = "Netzwerkeinstellungen für den gesamten Hostprozess"
+title = "App-Eigenschaften"
+path = "Pfad:"
+comment = "Kommentar:"
+group_settings = "Einstellungen:"
+enabled = "Netzwerkzugriff erlauben"
+silent = "Hinweise für diese App stummschalten"
+save = "Speichern"
+close = "Schließen"
+
+# --- Verbindungsaufforderung ---
+[rc_prompt]
+path = "Dateipfad"
+publisher = "Herausgeber"
+remote = "Gegenstelle"
+app = "App"
+verified = "Signatur geprüft"
+unverified = "Ungeprüft"
+unknown = "Unbekannt"
+title = "AskWall · Netzwerkanfrage"
+header = "Netzwerkzugriff erlauben?"
+question = "Ihre Entscheidung wird gespeichert. Änderungen unter „Apps“."
+allow = "Zulassen"
+block = "Blockieren"
+
+# --- Regeleditor-Dialog ---
+[rc_editor]
+add_rule_title = "Regeleintrag"
+save = "Speichern"
+close = "Schließen"
+
+# --- Dateifilter ---
+[filter]
+xml_profile = "XML-Profil (*.xml)"
+all_files = "Alle Dateien (*.*)"
+executable = "Ausführbare Datei (*.exe)"
+
+[error]
+profile_load = "Das Profil konnte nicht gelesen werden. Der Start wurde abgebrochen. Prüfen Sie die Datei oder stellen Sie die Sicherung mit der Endung .bak wieder her."
+profile_encrypted = "Das verschlüsselte Profil wurde nicht geändert. Verwenden Sie vorerst die ursprüngliche Anwendung weiter."
+profile_import = "Import fehlgeschlagen. Prüfen Sie Format, Regelnamen und Schreibrechte. Die Quelldatei wurde nicht geändert."
+save_failed = "Speichern fehlgeschlagen. %{reason}"
