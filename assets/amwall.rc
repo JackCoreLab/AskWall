@@ -28,6 +28,7 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
+            VALUE "CompanyName", "AskWall"
             VALUE "FileDescription", "AskWall"
             VALUE "FileVersion", ASK_STR(ASK_VERSION)
             VALUE "InternalName", "AskWall"
