@@ -168,7 +168,7 @@ pub(super) fn layout<'a>(
         let family = Family {
             root: root.clone(),
             paths: rows.iter().map(|r| r.app.path.clone()).collect(),
-            allowed: rows.iter().filter(|r| r.app.is_enabled).count(),
+            allowed: rows.iter().filter(|r| startup::checked(state, r.app)).count(),
         };
         let pending = rows.iter().any(|r| r.group == GROUP_APP_BLOCKED);
         let group = if pending { GROUP_APP_BLOCKED }
@@ -344,7 +344,9 @@ pub(super) fn check(hwnd: HWND, state: &WndState, row: i32, enabled: bool) {
     let image = if group.allowed == group.paths.len() { 2 } else { 1 };
     set_checkbox_image(&state.applying_checkbox, state.listviews[0].get(), row, image);
     if let Some(items) = selection(state, &group) {
-        apply_access(hwnd, state, "", &items, if enabled { IDM_ALLOW } else { IDM_BLOCK });
+        if items.approve(&state.app.profile, enabled, |s| confirm_access(hwnd, s)) {
+            startup::stage(hwnd, state, &items, enabled, true);
+        }
     }
 }
 

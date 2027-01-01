@@ -48,6 +48,7 @@ use super::wide;
 /// + `Settings` so `tray` stays free of the main-window types.
 pub struct TrayMenuState {
     pub checking: bool,
+    pub enabling: bool,
     pub protection: Option<bool>,
     pub enable_notifications: bool,
     /// Whether the error log (`swaplog.txt`) exists — the Errors-log
@@ -249,10 +250,11 @@ pub fn show_context_menu(hwnd: HWND, st: &TrayMenuState) {
 
     let toggle = match st.protection {
         Some(true) => t!("tray.disable_filters"),
+        Some(false) if st.enabling => t!("toolbar.cancel_enable"),
         Some(false) => t!("tray.enable_filters"),
         None => t!("tray.check_protection"),
     };
-    append_item(menu, IDM_TRAY_START, &toggle, false, st.checking);
+    append_item(menu, IDM_TRAY_START, &toggle, false, false);
     append_sep(menu);
 
     append_item(
@@ -260,7 +262,7 @@ pub fn show_context_menu(hwnd: HWND, st: &TrayMenuState) {
         IDM_TRAY_ENABLENOTIFICATIONS_CHK,
         &t!("tray.notifications_title"),
         st.enable_notifications,
-        st.checking,
+        false,
     );
     if let Ok(logm) = unsafe { CreatePopupMenu() } {
         append_item(logm, IDM_TRAY_LOGSHOW, &t!("tray.log_show"), false, false);

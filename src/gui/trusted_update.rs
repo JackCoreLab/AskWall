@@ -116,11 +116,17 @@ pub(super) fn same_component_path(old: &Path, new: &Path) -> bool {
     folded_eq(Path::new(&a.component), Path::new(&b.component))
 }
 
-fn candidate(
-    apps: &[App], new: &VersionedPath, hash: &str, identity: &UpdateIdentity,
-    now: i64,
-) -> Option<usize> {
-    if !valid_digest(hash) || !valid_digest(&identity.key) { return None; }
+// Only narrow the search here. A path, even a unique one, cannot authorize an update.
+pub(super) fn predecessor(apps: &[App], path: &Path, pin: bool, now: i64) -> Option<usize> {
+    let Some(new) = versioned_path(path) else {
+        let i = crate::package_identity::package_candidate(apps, path)?;
+        let old = &apps[i];
+        return (!old.is_undeletable && !old.review_change
+            && !(old.is_enabled && old.explicit_block)
+            && (old.is_enabled || old.explicit_block || old.is_silent || old.prompt_shown)
+            && valid_deadline(old, now)).then_some(i);
+    };
+    if !pin { return None; }
     let mut found = None;
     for (index, app) in apps.iter().enumerate() {
         let path = app.resolved_path();
@@ -130,49 +136,102 @@ fn candidate(
         // difference is ambiguous once the old file ID is unavailable.
         if found.is_some() || app.path.as_os_str() != path.as_os_str()
             || old.component != new.component || old.version >= new.version
-            || app.is_enabled == app.explicit_block
-            || (app.timer != 0 && (!app.is_enabled || app.timer <= now || app.timer <= app.timestamp))
+            || app.is_enabled == app.explicit_block || !valid_deadline(app, now)
             || app.review_change || app.is_undeletable
-            || !is_upgrade(app.update_identity.as_ref(), Some(identity))
+            || !app.hash.as_deref().is_some_and(valid_digest)
+            || !app.update_identity.as_ref().is_some_and(|id| id.version != 0 && valid_digest(&id.key))
         {
             return None;
         }
-        let old_hash = app.hash.as_deref()?;
-        if !valid_digest(old_hash) || old_hash.eq_ignore_ascii_case(hash) { return None; }
         found = Some(index);
     }
     found
 }
 
-/// The caller checks rule references and open prompts. Inspect a single
-/// locked local image and recheck both paths before committing the row.
-pub(super) fn replacement(apps: &[App], new_path: &Path) -> Option<(usize, App)> {
-    let new = versioned_path(new_path)?;
-    let mut file = open_local_executable(new_path, FILE_SHARE_READ)?;
-    let identity = verified_identity(new_path, &file)?;
-    let len = file.metadata().ok()?.len();
-    let hash = sample_digest(&mut file, len)?;
-    let index = candidate(apps, &new, &hash, &identity, crate::decisions::now())?;
-    let old = &apps[index];
-    let old_path = &old.path;
-    for excluded in [std::env::temp_dir(), crate::paths::system_windows_dir()?] {
-        if crate::paths::path_is_contained(&excluded, new_path)
-            || crate::paths::path_is_contained(&excluded, old_path)
-        {
-            return None;
+fn valid_deadline(app: &App, now: i64) -> bool {
+    app.timer == 0 || (app.is_enabled && app.timer > app.timestamp && app.timer > now)
+}
+
+fn signed_upgrade(old: &App, hash: &str, component: &UpdateIdentity) -> bool {
+    valid_digest(hash) && valid_digest(&component.key)
+        && old.hash.as_deref().is_some_and(|h| valid_digest(h) && !h.eq_ignore_ascii_case(hash))
+        && is_upgrade(old.update_identity.as_ref(), Some(component))
+}
+
+/// Keep the sampled file locked through the profile write and rule transaction.
+pub(super) struct Replacement {
+    pub next: App,
+    file: File,
+}
+
+impl Replacement {
+    /// Called on the UI thread with the current, unique predecessor.
+    pub fn matches(&self, old: &App, observed: &File) -> bool {
+        let path = &self.next.path;
+        if !valid_deadline(old, crate::decisions::now()) || !replaced_file(&old.path, path) {
+            return false;
         }
+        if !is_versioned(path)
+            && crate::package_identity::previous_version(std::slice::from_ref(old), path).is_none()
+        {
+            return false;
+        }
+        let Some(current) = open_local_executable(path, FILE_SHARE_READ) else { return false };
+        file_id(&self.file).is_some_and(|id| Some(id) == file_id(&current) && Some(id) == file_id(observed))
     }
-    let current = open_local_executable(new_path, FILE_SHARE_READ)?;
-    if file_id(&file)? != file_id(&current)? || !replaced_file(old_path, new_path)
-        || crate::decisions::is_expired(old, crate::decisions::now())
+}
+
+/// This result is provisional until matches() confirms the current installation.
+pub(super) fn replacement(old: &App, path: &Path, pin: bool) -> Option<Replacement> {
+    if predecessor(std::slice::from_ref(old), path, pin, crate::decisions::now()).is_none()
+        || !replaced_file(&old.path, path)
     {
         return None;
     }
+    let ordinary = is_versioned(path);
+    if ordinary {
+        for excluded in [std::env::temp_dir(), crate::paths::system_windows_dir()?] {
+            if crate::paths::path_is_contained(&excluded, path)
+                || crate::paths::path_is_contained(&excluded, &old.path)
+            {
+                return None;
+            }
+        }
+    }
+    let mut file = open_local_executable(path, FILE_SHARE_READ)?;
     let mut next = old.clone();
-    next.path = new_path.to_owned();
-    next.hash = Some(hash);
-    next.update_identity = Some(identity);
-    Some((index, next))
+    if !pin {
+        crate::decisions::follow_update(&mut next, path.to_owned(), None, false);
+    } else {
+        let len = file.metadata().ok()?.len();
+        let hash = sample_digest(&mut file, len)?;
+        let component = verified_component(path, &file);
+        next = updated_component(old, path, hash, component.as_ref(), ordinary)?;
+    }
+    Some(Replacement { next, file })
+}
+
+fn updated_component(
+    old: &App, path: &Path, hash: String, component: Option<&Component>, ordinary: bool,
+) -> Option<App> {
+    let mut next = old.clone();
+    // Store installation paths contain the package version. Reconstruct the
+    // saved key at the *old* path using only the newly verified image fields.
+    // The current key must be bound to the new path for the next upgrade.
+    let identity = component.and_then(|c| c.at(path));
+    let verified = identity.is_some() && component.and_then(|c| c.at(&old.path))
+        .is_some_and(|id| signed_upgrade(old, &hash, &id));
+    if verified {
+        next.path = path.to_owned();
+        next.hash = Some(hash);
+    } else if ordinary {
+        return None;
+    } else {
+        // A registered package alone cannot override a changed file pin.
+        crate::decisions::follow_update(&mut next, path.to_owned(), Some(hash), true);
+    }
+    next.update_identity = identity;
+    Some(next)
 }
 
 fn fingerprint(cert: &CERT_CONTEXT) -> Option<String> {
@@ -190,6 +249,16 @@ pub(super) fn family_certificate(path: &Path, source: &File) -> Option<String> {
     let file = open_local_executable(path, FILE_SHARE_READ)?;
     if file_id(source)? != file_id(&file)? { return None; }
     verified_signature(path, Some(&file), |cert| cert.and_then(fingerprint))?
+}
+
+/// The caller hashed this same non-writable handle and keeps it open until
+/// commit. Confirm that the local path used for version data still names it.
+pub(super) fn locked_identity(path: &Path, source: &File) -> Option<UpdateIdentity> {
+    let file = open_local_executable(path, FILE_SHARE_READ)?;
+    if file_id(source)? != file_id(&file)? { return None; }
+    let identity = verified_identity(path, &file)?;
+    let current = open_local_executable(path, FILE_SHARE_READ)?;
+    (file_id(&file)? == file_id(&current)?).then_some(identity)
 }
 
 pub(super) struct PromptSample {
@@ -235,13 +304,34 @@ pub(super) fn inspect(path: &Path, expected_hash: &str) -> Option<UpdateIdentity
     if !valid_digest(expected_hash) {
         return None;
     }
-    let file = lock_sample(path, expected_hash)?;
+    let mut file = open_local_executable(path, FILE_SHARE_READ)?;
+    // Most missing identities belong to unsigned files. Check the signature
+    // before repeating a full read, keeping the same handle locked throughout.
     let identity = verified_identity(path, &file)?;
+    let len = file.metadata().ok()?.len();
+    check_sample(&mut file, len, expected_hash)?;
     let current = open_local_executable(path, FILE_SHARE_READ)?;
     (file_id(&file)? == file_id(&current)?).then_some(identity)
 }
 
+struct Component {
+    certificate: String,
+    product: String,
+    original: String,
+    version: u64,
+}
+
+impl Component {
+    fn at(&self, path: &Path) -> Option<UpdateIdentity> {
+        identity(path, &self.certificate, &self.product, &self.original, self.version)
+    }
+}
+
 fn verified_identity(path: &Path, file: &File) -> Option<UpdateIdentity> {
+    verified_component(path, file)?.at(path)
+}
+
+fn verified_component(path: &Path, file: &File) -> Option<Component> {
     let cert = verified_signature(path, Some(file), |cert| cert.and_then(fingerprint))??;
 
     // Do not use localized descriptions, a registry product name, a string
@@ -249,7 +339,7 @@ fn verified_identity(path: &Path, file: &File) -> Option<UpdateIdentity> {
     let block = version_block(path, false)?;
     let (_, version) = fixed_versions(version_value(&block, r"\", 1)?)?;
     let (product, original) = component_fields(&block)?;
-    identity(path, &cert, &product, &original, version)
+    Some(Component { certificate: cert, product, original, version })
 }
 
 fn check_sample(file: &mut (impl Read + Seek), len: u64, expected_hash: &str) -> Option<()> {
@@ -447,7 +537,69 @@ mod tests {
     }
 
     fn find(apps: &[App], path: &str, version: u64) -> Option<usize> {
-        candidate(apps, &versioned_path(Path::new(path))?, &"b".repeat(64), &release(path, version), 100)
+        let index = predecessor(apps, Path::new(path), true, 100)?;
+        signed_upgrade(&apps[index], &"b".repeat(64), &release(path, version)).then_some(index)
+    }
+
+    #[test]
+    fn store_component_rebinds_each_verified_upgrade_to_its_new_path() {
+        // Simulate the component check separately from Windows package registration.
+        let path = |n| std::path::PathBuf::from(format!(
+            r"C:\Program Files\WindowsApps\Example.App_{n}.0.0.0_x64__abcdefghijklm\bin\client.exe"
+        ));
+        let mut image = Component {
+            certificate: "leaf".into(), product: "Suite".into(), original: "client.exe".into(), version: 1,
+        };
+        let mut old = App {
+            path: path(1), update_identity: image.at(&path(1)),
+            timer: crate::decisions::now() + 3600, ..previous()
+        };
+        for n in [2, 3] {
+            image.version = n;
+            let digest = n.to_string().repeat(64);
+            let next = updated_component(&old, &path(n), digest.clone(), Some(&image), false).unwrap();
+            assert!(next.is_enabled && !next.review_change);
+            assert_eq!(next.timer, old.timer);
+            assert_eq!(next.hash, Some(digest));
+            assert_eq!(next.update_identity, image.at(&path(n)));
+            assert_ne!(next.update_identity.as_ref().unwrap().key, old.update_identity.unwrap().key);
+            old = next;
+        }
+    }
+
+    #[test]
+    fn package_registration_does_not_override_a_changed_pin_or_grant_a_helper_access() {
+        let new = Path::new(r"C:\Program Files\WindowsApps\Example.App_2.0.0.0_x64__abcdefghijklm\bin\client.exe");
+        let old = App {
+            path: new.to_str().unwrap().replace("_2.0.", "_1.0.").into(),
+            timer: crate::decisions::now() + 3600, ..previous()
+        };
+        let old = App { update_identity: Some(release(old.path.to_str().unwrap(), 1)), ..old };
+        let update = |app: &App, component: Option<&Component>| {
+            updated_component(app, new, "b".repeat(64), component, false).unwrap()
+        };
+        let image = |cert: &str, product: &str, name: &str, version| Component {
+            certificate: cert.into(), product: product.into(), original: name.into(), version,
+        };
+        for item in [
+            None, Some(image("other", "Suite", "client.exe", 2)),
+            Some(image("leaf", "Other", "client.exe", 2)),
+            Some(image("leaf", "Suite", "helper.exe", 2)),
+            Some(image("leaf", "Suite", "client.exe", 1)),
+        ] {
+            let review = update(&old, item.as_ref());
+            assert!(!review.is_enabled && review.review_change && review.timer == 0);
+        }
+        let valid = image("leaf", "Suite", "client.exe", 2);
+        let blocked = App { is_enabled: false, explicit_block: true, timer: 0, ..old.clone() };
+        for next in [update(&blocked, Some(&valid)), update(&blocked, None)] {
+            assert!(next.explicit_block && !next.is_enabled);
+        }
+        let unchanged = updated_component(&old, new, old.hash.clone().unwrap(), None, false).unwrap();
+        assert!(unchanged.is_enabled && unchanged.timer == old.timer);
+        for missing in [App { hash: None, ..old.clone() }, App { update_identity: None, ..old }] {
+            assert!(!update(&missing, Some(&valid)).is_enabled);
+        }
     }
 
     #[test]

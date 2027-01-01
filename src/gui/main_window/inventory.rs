@@ -204,7 +204,7 @@ fn merge(cache: &mut Entries, mut result: Entries, current: &HashSet<PathBuf>, s
 
 // Menus and modal dialogs pump WM_TIMER themselves. A command that has
 // captured an old row index must finish before its backing list can change.
-fn can_update_rows(state: &WndState) -> bool {
+pub(super) fn can_update_rows(state: &WndState) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
     use windows::Win32::UI::WindowsAndMessaging::{
         GA_ROOT, GUITHREADINFO, GUI_INMENUMODE, GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE,

@@ -149,12 +149,13 @@ pub(super) fn is_checked(toolbar: HWND, id: u16) -> bool {
 /// These remain normal push buttons: BTNS_CHECK would optimistically flip
 /// the protection state before the command had succeeded. Publish text, icon and the
 /// native checked flag together, preserving disabled, focus and wrap flags.
-pub(super) fn set_switches(toolbar: HWND, active: Option<bool>, notifications: bool) {
+pub(super) fn set_switches(toolbar: HWND, active: Option<bool>, notifications: bool, enabling: bool) {
     use windows::Win32::UI::Controls::{
         TBBUTTONINFOW, TBIF_IMAGE, TBIF_STATE, TBIF_TEXT, TB_SETBUTTONINFOW,
     };
+    let protection = if enabling { "toolbar.cancel_enable" } else { protection_key(active) };
     for (id, checked, key) in [
-        (IDM_TRAY_START, active == Some(true), protection_key(active)),
+        (IDM_TRAY_START, active == Some(true), protection),
         (IDM_TRAY_ENABLENOTIFICATIONS_CHK, notifications, notifications_key(notifications)),
     ] {
         let Some(flags) = button_state(toolbar, id) else { continue };

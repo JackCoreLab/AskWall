@@ -796,7 +796,7 @@ fn preview_page(slot: usize, locale: &str, mode: ThemeMode, page: PagePreview) -
         let _ = ShowWindow(list, SW_SHOWNA);
     }
     state.protection.set(Some(false));
-    toolbar::set_switches(toolbar.toolbar, Some(false), true);
+    toolbar::set_switches(toolbar.toolbar, Some(false), true, false);
     on_size(hwnd);
     state.initializing.set(false);
     // Do not call on_create or on_tab_change. No system inventory, network
@@ -879,13 +879,13 @@ fn preview_page(slot: usize, locale: &str, mode: ThemeMode, page: PagePreview) -
     }
     if slot == 0 && matches!(locale, "zh-CN" | "en") {
         // Display-only state: no WM_COMMAND, filtering or settings changes.
-        toolbar::set_switches(toolbar.toolbar, Some(true), false);
+        toolbar::set_switches(toolbar.toolbar, Some(true), false, false);
         set_status_text(status, 0, &status_label("status.filters_enabled"));
         on_size(hwnd);
         verify_main_layout(&toolbar, tab, list, slot);
         let toggled = switch_bounds(hwnd, toolbar.toolbar, true);
         let changed = render(&window, &controls);
-        toolbar::set_switches(toolbar.toolbar, Some(false), true);
+        toolbar::set_switches(toolbar.toolbar, Some(false), true, false);
         set_status_text(status, 0, &status_text);
         on_size(hwnd);
         let restored = switch_bounds(hwnd, toolbar.toolbar, false);
@@ -1428,12 +1428,13 @@ fn measure_startup() {
         path.is_absolute() && unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } == 3
     };
     assert!(fixed(&path));
-    let mut profile = crate::profile::load_user(&path).unwrap();
+    let profile = crate::profile::load_user(&path).unwrap();
     let files = profile.apps.iter().filter(|a| a.kind() == crate::profile::AppKind::File);
     let count = files.clone().count();
     assert!(count > 0 && files.into_iter().all(|a| fixed(&a.resolved_path())));
     let (state, _) = prompt_test_state();
-    state.app.profile.replace(profile.clone());
+    let permits = profile.apps.iter().filter(|a| a.is_enabled && a.kind() == crate::profile::AppKind::File).count();
+    state.app.profile.replace(profile);
     let start = Instant::now();
     let window = TestWindow::new();
     let hwnd = window.0;
@@ -1443,6 +1444,21 @@ fn measure_startup() {
     let controls = [state.toolbar.get(), state.search.get(), state.tab.get(), list, state.status.get()];
     let image = render(&window, &controls);
     let first = start.elapsed();
+    // Use a simulated off state and cancel before any timer can apply the
+    // result. No session, tray, engine, event feed or writer is started.
+    state.protection.set(Some(false));
+    startup::begin(hwnd, &state, false);
+    if permits > 0 {
+        let click = Instant::now();
+        assert!(startup::toggle_enable(hwnd, &state));
+        assert!(startup::enabling(&state));
+        let requested = click.elapsed();
+        assert!(startup::toggle_enable(hwnd, &state));
+        assert!(!startup::enabling(&state));
+        eprintln!("Request: {requested:?}, request + cancel: {:?}, from start: {:?}", click.elapsed(), start.elapsed());
+        startup::join_for_timing(&state);
+    }
+    eprintln!("Local files: {count}, native offscreen frame: {first:?}, frame + permit checks ({permits}): {:?}", start.elapsed());
     // Profile order does not imply visibility in a grouped list. The first
     // record can belong to a collapsed group or be outside the viewport.
     let rows = unsafe { SendMessageW(list, LVM_GETITEMCOUNT, WPARAM(0), LPARAM(0)) }.0;
@@ -1454,12 +1470,6 @@ fn measure_startup() {
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0); }
     drop(window);
     unsafe { let _ = DeleteObject(state.font.get()); }
-
-    // Time the identical file review on an isolated copy. No session,
-    // tray, event feed, policy engine or profile writer is started.
-    let start = Instant::now();
-    let _ = startup::review_files(&mut profile.apps);
-    eprintln!("Local files: {count}, native offscreen frame: {first:?}, file review: {:?}", start.elapsed());
 }
 
 #[test]

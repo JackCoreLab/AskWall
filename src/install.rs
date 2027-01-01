@@ -15,6 +15,7 @@
 // Windows-only because it sits on top of `wfp`.
 
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
@@ -243,6 +244,8 @@ pub enum InstallError {
         reason: String,
     },
     TimerExpired,
+    PolicyChanged,
+    InvalidAppFilter(u64),
     /// A previous policy was kept, or a first install retained protection
     /// while omitting invalid permits. Neither outcome is a full success.
     Incomplete {
@@ -269,6 +272,8 @@ impl std::fmt::Display for InstallError {
                 write!(f, "rule `{rule_name}`: {reason}")
             }
             Self::TimerExpired => write!(f, "a temporary permission expired during installation"),
+            Self::PolicyChanged => write!(f, "installed filters changed since the last check"),
+            Self::InvalidAppFilter(id) => write!(f, "cannot identify installed application filter {id}"),
             Self::Incomplete { failed, detail, applied } => {
                 let outcome = if applied.is_some() {
                     "partial protection installed"
@@ -336,12 +341,11 @@ impl InstallReport {
         self.first_failure.get_or_insert(detail);
     }
 
-    /// Never displace a working policy with an incomplete candidate. On a
-    /// first install, retaining all blocks and the configured default rules
-    /// is preferable to omitting them because a permission is unavailable.
+    /// A GUI request or replacement must be complete. Only an initial
+    /// install through the original API can retain a partial policy.
     fn finish(
         self,
-        replacing: bool,
+        require_complete: bool,
         commit: impl FnOnce() -> Result<(), WfpError>,
     ) -> Result<Self, InstallError> {
         if self.rules_failed == 0 {
@@ -350,7 +354,7 @@ impl InstallReport {
         }
         let failed = self.rules_failed;
         let detail = self.first_failure.clone().unwrap_or_default();
-        let applied = if replacing {
+        let applied = if require_complete {
             None
         } else {
             commit()?;
@@ -593,6 +597,20 @@ pub fn install_with_internal(
     global_rules: &GlobalRulesConfig,
     persistent: bool,
 ) -> Result<InstallReport, InstallError> {
+    install_with_snapshot(engine, user_profile, internal_profile, blocklist, global_rules, persistent, None)
+}
+
+/// The GUI passes the IDs it last observed. An empty set means "enable
+/// only if still off". A changed policy belongs to a newer decision.
+pub(crate) fn install_with_snapshot(
+    engine: &WfpEngine,
+    user_profile: &Profile,
+    internal_profile: Option<&Profile>,
+    blocklist: &BlocklistConfig,
+    global_rules: &GlobalRulesConfig,
+    persistent: bool,
+    expected_ids: Option<&HashSet<u64>>,
+) -> Result<InstallReport, InstallError> {
     // Wrap the entire install in one WFP transaction. Each
     // FwpmFilterAdd0 / FwpmSubLayerAdd0 / FwpmProviderAdd0 is
     // synchronous-kernel-commit when called outside a transaction —
@@ -615,7 +633,9 @@ pub fn install_with_internal(
     let tx = engine.transaction_begin()?;
     // Enumeration and removal share the write transaction with installation.
     // Any early return leaves the previous objects intact.
-    let previous = tx.remove_provider(&PROVIDER_KEY)?;
+    let previous = tx.remove_provider(&PROVIDER_KEY, |ids| {
+        expected_ids.map_or(Ok(()), |expected| check_snapshot(ids, expected, false))
+    })?;
 
     provider::add_with_key(
         engine,
@@ -758,6 +778,7 @@ pub fn install_with_internal(
         &mut report.filter_ids.per_app,
         APP_PERMIT_TARGET,
         Some(global_rules),
+        None,
     )?;
 
     // 5. Default catch-all at FW_WEIGHT_LOWEST. Its action per
@@ -801,7 +822,7 @@ pub fn install_with_internal(
 
     app_filters.check_deadline(crate::decisions::now())?;
     report.record_app_filters(app_filters);
-    report.finish(previous.filters_deleted > 0, || tx.commit())
+    report.finish(expected_ids.is_some() || previous.filters_deleted > 0, || tx.commit())
 }
 
 /// Install the optional Settings → Rules filters per the
@@ -1121,6 +1142,7 @@ fn install_app_permit_at(
         &mut ids,
         target,
         None,
+        None,
     )?;
     counts.check_deadline(crate::decisions::now())?;
     if counts.added != APP_PERMIT_LAYERS.len() as u32 || counts.failures != 0 {
@@ -1215,6 +1237,153 @@ fn app_layer_plan(
     )))
 }
 
+const APP_BLOCK_DESCRIPTION: &str = "AskWall: per-app block";
+const APP_PERMIT_DESCRIPTION: &str = "AskWall: per-app permit";
+
+/// Replace only the selected applications. Resolve their identities once,
+/// before taking the write lock. An explicit service denial can require
+/// removal of the old permits without adding any replacement filters.
+pub(crate) fn replace_app_filters(
+    engine: &WfpEngine,
+    apps: &[crate::profile::App],
+    defaults: &GlobalRulesConfig,
+    expected_ids: &HashSet<u64>,
+) -> Result<(Vec<u64>, Vec<u64>), InstallError> {
+    use crate::wfp::condition::resolved_app_id;
+    let scopes = apps.iter().map(|app| Ok(match app_condition(app)? {
+        FilterCondition::AppPath(path) => FilterCondition::AppId(resolved_app_id(path)?),
+        cond => cond,
+    })).collect::<Result<Vec<_>, InstallError>>()?;
+    let keys = app_keys(&scopes)?;
+    let tx = engine.transaction_begin()?;
+    let mut old = Vec::new();
+    let mut error = None;
+    let ids = engine.inspect_provider_filters(&PROVIDER_KEY, |entry| {
+        // SAFETY: entry and all its buffers are live until the visitor returns.
+        match unsafe { per_app_key(entry) } {
+            Ok(Some(key)) if keys.contains(&key) => old.push(filter::Filter::from_installed(entry)),
+            Err(e) => error = Some(e),
+            _ => {}
+        }
+    })?;
+    if let Some(e) = error { return Err(e); }
+    check_snapshot(&ids, expected_ids, true)?;
+    for filter in &old { filter.delete(engine)?; }
+    let mut added = Vec::new();
+    let counts = install_per_app_filters_at(
+        engine, apps, true, &mut added, APP_PERMIT_TARGET, Some(defaults), Some(&scopes),
+    )?;
+    counts.check_deadline(crate::decisions::now())?;
+    tx.commit()?;
+    Ok((old.iter().map(filter::Filter::runtime_id).collect(), added))
+}
+
+fn check_snapshot(ids: &[u64], expected: &HashSet<u64>, require_active: bool) -> Result<(), InstallError> {
+    if (require_active && ids.is_empty()) || ids.len() != expected.len()
+        || ids.iter().copied().collect::<HashSet<_>>() != *expected
+    {
+        return Err(InstallError::PolicyChanged);
+    }
+    Ok(())
+}
+
+fn app_keys(scopes: &[FilterCondition]) -> Result<HashSet<(GUID, &[u8])>, InstallError> {
+    use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
+    let mut keys = HashSet::with_capacity(scopes.len());
+    let invalid = || InstallError::RuleScope {
+        rule_name: "application selection".into(),
+        reason: "missing or duplicate application identity".into(),
+    };
+    for scope in scopes {
+        let (field, bytes) = match scope {
+            FilterCondition::AppId(bytes) => (FWPM_CONDITION_ALE_APP_ID, bytes),
+            FilterCondition::PackageSid(bytes) => (FWPM_CONDITION_ALE_PACKAGE_ID, bytes),
+            FilterCondition::ServiceSecurityDescriptor(bytes) => (FWPM_CONDITION_ALE_USER_ID, bytes),
+            _ => return Err(invalid()),
+        };
+        if bytes.is_empty() || !keys.insert((field, bytes.as_slice())) {
+            return Err(invalid());
+        }
+    }
+    Ok(keys)
+}
+
+/// Ignore unrelated rules, but never treat a malformed per-app filter as
+/// absent. Its old permit or higher-priority block could otherwise survive.
+///
+/// # Safety
+/// All pointers in this entry must be live WFP enumeration data.
+unsafe fn per_app_key(
+    entry: &windows::Win32::NetworkManagement::WindowsFilteringPlatform::FWPM_FILTER0,
+) -> Result<Option<(GUID, &[u8])>, InstallError> {
+    use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
+    // Custom rules may use arbitrary descriptions. The Windows Update
+    // exception even shares a path, layer and weight with an app permit.
+    let band = (entry.weight.r#type == FWP_UINT8).then(|| unsafe { entry.weight.Anonymous.uint8 });
+    if entry.displayData.description.is_null()
+        || matches!(band, Some(filter::weight::RULE_SYSTEM..=filter::weight::RULE_BLOCKLIST))
+    {
+        return Ok(None);
+    }
+    let description = unsafe { entry.displayData.description.as_wide() };
+    let marker = |s: &str| description.iter().copied().eq(s.encode_utf16());
+    let block = marker(APP_BLOCK_DESCRIPTION);
+    if !block && !marker(APP_PERMIT_DESCRIPTION) { return Ok(None); }
+    let invalid = InstallError::InvalidAppFilter(entry.filterId);
+    let outbound = APP_PERMIT_LAYERS[..2].contains(&entry.layerKey);
+    let Some(band) = band else { return Err(invalid) };
+    let valid = match (entry.action.r#type, band) {
+        (FWP_ACTION_PERMIT, filter::weight::APP) => !block,
+        (FWP_ACTION_BLOCK, filter::weight::APP | filter::weight::APP_BLOCK) => block,
+        (FWP_ACTION_BLOCK, filter::weight::APP_CONNECT_BLOCK) => block && outbound,
+        _ => false,
+    };
+    if !valid || entry.subLayerKey != SUBLAYER_KEY || !APP_PERMIT_LAYERS.contains(&entry.layerKey)
+        || (entry.flags & FWPM_FILTER_FLAG_BOOTTIME).0 != 0 || entry.filterCondition.is_null()
+        || !(1..=2).contains(&entry.numFilterConditions)
+    {
+        return Err(invalid);
+    }
+    let conditions = unsafe {
+        std::slice::from_raw_parts(entry.filterCondition, entry.numFilterConditions as usize)
+    };
+    let scope = match conditions {
+        [scope] => scope,
+        [first, second] if !outbound && band == filter::weight::APP_BLOCK => {
+            let (flags, scope) = if first.fieldKey == FWPM_CONDITION_FLAGS {
+                (first, second)
+            } else { (second, first) };
+            if flags.fieldKey != FWPM_CONDITION_FLAGS || flags.matchType != FWP_MATCH_FLAGS_NONE_SET
+                || flags.conditionValue.r#type != FWP_UINT32
+                || unsafe { flags.conditionValue.Anonymous.uint32 }
+                    != (FWP_CONDITION_FLAG_IS_LOOPBACK | FWP_CONDITION_FLAG_IS_APPCONTAINER_LOOPBACK)
+            {
+                return Err(invalid);
+            }
+            scope
+        }
+        _ => return Err(invalid),
+    };
+    unsafe { crate::wfp::condition::app_key(scope) }.map(Some).ok_or(invalid)
+}
+
+fn app_condition(app: &crate::profile::App) -> Result<FilterCondition, InstallError> {
+    use crate::profile::AppKind;
+    // Imported paths may contain %VAR%. Services use their own SID, not
+    // the path of the host executable they share with other services.
+    let invalid = |reason: &str| InstallError::RuleScope {
+        rule_name: app.path.display().to_string(), reason: reason.into(),
+    };
+    match app.kind() {
+        AppKind::File => Ok(FilterCondition::AppPath(app.resolved_path().into_owned())),
+        AppKind::Uwp => parse_sid_string(&app.path.to_string_lossy())
+            .map(FilterCondition::PackageSid).ok_or_else(|| invalid("invalid package SID")),
+        AppKind::Service => service_security_descriptor(&app.path.to_string_lossy())
+            .map(FilterCondition::ServiceSecurityDescriptor)
+            .ok_or_else(|| invalid("unresolved service SID")),
+    }
+}
+
 fn install_per_app_filters_at(
     engine: &WfpEngine,
     apps: &[crate::profile::App],
@@ -1222,74 +1391,37 @@ fn install_per_app_filters_at(
     ids: &mut Vec<u64>,
     target: AppPermitTarget<'_>,
     defaults: Option<&GlobalRulesConfig>,
+    prepared: Option<&[FilterCondition]>,
 ) -> Result<PerAppCounts, InstallError> {
     use crate::profile::AppKind;
 
     let mut counts = PerAppCounts::default();
     let now = crate::decisions::now();
-    for app in apps {
+    for (index, app) in apps.iter().enumerate() {
+        if prepared.is_some() && app.is_enabled && crate::decisions::is_expired(app, now) {
+            return Err(InstallError::TimerExpired);
+        }
         let Some((action, layers, weight)) = app_filter_plan(app, now, target.layers, defaults) else {
             continue;
         };
         let blocking = matches!(action, FilterAction::Block);
 
-        let mut conds = match app.kind() {
-            // `resolved_path`, never `path`: a profile imported from
-            // simplewall stores entries like `%ProgramFiles%\App\app.exe`,
-            // and `FwpmGetAppIdFromFileName0` cannot resolve a literal
-            // `%VAR%`. Passing the raw string made the add fail, which
-            // the skip path below then swallowed — so the permit was
-            // never installed and the app was silently blocked by the
-            // default-deny catch-all (issue #12).
-            AppKind::File => vec![crate::wfp::condition::FilterCondition::AppPath(
-                app.resolved_path().into_owned(),
-            )],
-            AppKind::Uwp => {
-                // app.path holds the SID string ("S-1-15-2-…").
-                // Convert to raw bytes via ConvertStringSidToSidW
-                // so the WFP `FWP_SID` condition has something to
-                // point at. Mirrors upstream simplewall
-                // packages.c:_app_package_getpackagebysid which
-                // stores the SID-as-string and parses to bytes
-                // at filter-add time.
-                let sid_string = app.path.to_string_lossy().into_owned();
-                match parse_sid_string(&sid_string) {
-                    Some(bytes) => vec![crate::wfp::condition::FilterCondition::PackageSid(bytes)],
-                    None if blocking => return Err(InstallError::RuleScope {
-                        rule_name: sid_string, reason: "invalid package SID".into(),
-                    }),
-                    None => {
-                        counts.failed(format!("Invalid UWP SID `{sid_string}`"));
-                        continue;
-                    }
+        let scope = match prepared {
+            Some(scopes) => scopes[index].clone(),
+            None => match app_condition(app) {
+                Ok(scope) => scope,
+                Err(e) if blocking => return Err(e),
+                Err(_) => {
+                    counts.failed(if app.kind() == AppKind::Uwp {
+                        format!("Invalid UWP SID `{}`", app.path.display())
+                    } else {
+                        format!("Could not resolve service SID for `{}`", app.path.display())
+                    });
+                    continue;
                 }
-            }
-            AppKind::Service => {
-                // app.path holds the service short name
-                // (e.g. "Dnscache"). Build the security descriptor
-                // upstream uses for FWPM_CONDITION_ALE_USER_ID,
-                // which keys on the service-specific SID — that's
-                // how we distinguish svchost-hosted services from
-                // each other even though they share the same exe.
-                let svc_name = app.path.to_string_lossy();
-                match service_security_descriptor(&svc_name) {
-                    Some(bytes) => {
-                        vec![
-                            crate::wfp::condition::FilterCondition::ServiceSecurityDescriptor(
-                                bytes,
-                            ),
-                        ]
-                    }
-                    None if blocking => return Err(InstallError::RuleScope {
-                        rule_name: svc_name.into_owned(), reason: "unresolved service SID".into(),
-                    }),
-                    None => {
-                        counts.failed(format!("Could not resolve service SID for `{svc_name}`"));
-                        continue;
-                    }
-                }
-            }
+            },
         };
+        let mut conds = vec![scope];
 
         let display = app
             .path
@@ -1307,7 +1439,7 @@ fn install_per_app_filters_at(
             let result = filter::add(
                 engine,
                 &name,
-                if blocking { "AskWall: per-app block" } else { "AskWall: per-app permit" },
+                if blocking { APP_BLOCK_DESCRIPTION } else { APP_PERMIT_DESCRIPTION },
                 layer,
                 target.sublayer,
                 Some(target.provider),
@@ -1322,7 +1454,7 @@ fn install_per_app_filters_at(
                     counts.added += 1;
                 }
                 Err(WfpError::AppIdFromFileName(status))
-                    if idx == 0 && defaults.is_some() && !blocking => {
+                    if idx == 0 && defaults.is_some() && prepared.is_none() && !blocking => {
                     // Full rebuild only, before any layer for this permit was staged.
                     counts.unavailable_permit(app, status);
                     break;
@@ -1375,23 +1507,12 @@ impl PerAppCounts {
     fn unavailable_permit(&mut self, app: &crate::profile::App, status: u32) {
         use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, WIN32_ERROR};
 
-        let path = app.resolved_path();
-        // An updater may have removed the entire staging directory. Keep the
-        // decision, but only omit the permit after independently verifying absence.
         if matches!(WIN32_ERROR(status), ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
-            && app.kind() == crate::profile::AppKind::File
-            && !app.is_undeletable
-            && app.timer == 0
-            && crate::package_identity::definitely_missing(&path)
-            // A missing host has no file ID. A case-insensitive path match is
-            // enough to exclude it from skipping, never to grant host privileges.
-            && !matches_system_host(
-                &path, crate::paths::system_windows_dir, crate::package_identity::folded_eq,
-            )
+            && skippable_missing_permit(app)
         {
             self.missing += 1;
         } else {
-            self.failed(format!("{}: {}", path.display(), WfpError::AppIdFromFileName(status)));
+            self.failed(format!("{}: {}", app.resolved_path().display(), WfpError::AppIdFromFileName(status)));
         }
     }
 
@@ -1400,6 +1521,18 @@ impl PerAppCounts {
         self.failures += 1;
         self.first_failure.get_or_insert(detail);
     }
+}
+
+/// Keep a removed updater's saved decision, but never omit a temporary or
+/// protected entry. A missing host has no file ID, so exclude it by path.
+pub(crate) fn skippable_missing_permit(app: &crate::profile::App) -> bool {
+    let path = app.resolved_path();
+    app.is_enabled && app.kind() == crate::profile::AppKind::File
+        && !app.is_undeletable && app.timer == 0
+        && crate::package_identity::definitely_missing(&path)
+        && !matches_system_host(
+            &path, crate::paths::system_windows_dir, crate::package_identity::folded_eq,
+        )
 }
 
 /// Install the catch-all at the lowest weight for all four ALE
@@ -2042,6 +2175,101 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use crate::rules::{AddrSpec, PortSpec};
+
+    #[test]
+    fn app_update_first_enable_requires_off_and_complete_rules() {
+        let off = HashSet::new();
+        check_snapshot(&[], &off, false).unwrap();
+        assert!(matches!(check_snapshot(&[1], &off, false), Err(InstallError::PolicyChanged)));
+        assert!(matches!(check_snapshot(&[], &HashSet::from([1]), false), Err(InstallError::PolicyChanged)));
+        let mut report = InstallReport::default();
+        report.record_failure("missing permit".into());
+        assert!(matches!(
+            report.finish(true, || panic!("incomplete first enable committed")),
+            Err(InstallError::Incomplete { applied: None, .. })
+        ));
+    }
+
+    #[test]
+    fn app_update_requires_an_unchanged_active_policy_and_unique_scopes() {
+        let expected = HashSet::from([10, 11, 12]);
+        check_snapshot(&[11, 12, 10], &expected, true).unwrap();
+        assert!(check_snapshot(&[], &HashSet::new(), true).is_err());
+        for installed in [&[10, 11][..], &[10, 11, 13], &[10, 10, 11], &[10, 11, 12, 13]] {
+            assert!(matches!(check_snapshot(installed, &expected, true), Err(InstallError::PolicyChanged)));
+        }
+        let file = FilterCondition::AppId(vec![1, 2]);
+        let package = FilterCondition::PackageSid(vec![1, 2]);
+        let service = FilterCondition::ServiceSecurityDescriptor(vec![1, 2]);
+        assert_eq!(app_keys(&[file.clone(), package, service]).unwrap().len(), 3);
+        assert!(app_keys(&[file.clone(), file]).is_err());
+    }
+
+    #[test]
+    fn app_update_preserves_other_paths_custom_rules_and_global_exceptions() {
+        use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
+        use windows::core::PWSTR;
+        let mut path = br"\device\volume1\a\client.exe".to_vec();
+        let selected = [FilterCondition::AppId(path.clone())];
+        let keys = app_keys(&selected).unwrap();
+        let mut blob = FWP_BYTE_BLOB { size: path.len() as u32, data: path.as_mut_ptr() };
+        let mut conditions = [FWPM_FILTER_CONDITION0::default(); 2];
+        conditions[0].fieldKey = FWPM_CONDITION_ALE_APP_ID;
+        conditions[0].matchType = FWP_MATCH_EQUAL;
+        conditions[0].conditionValue.r#type = FWP_BYTE_BLOB_TYPE;
+        conditions[0].conditionValue.Anonymous.byteBlob = &mut blob;
+        conditions[1].fieldKey = FWPM_CONDITION_FLAGS;
+        conditions[1].matchType = FWP_MATCH_FLAGS_NONE_SET;
+        conditions[1].conditionValue.r#type = FWP_UINT32;
+        conditions[1].conditionValue.Anonymous.uint32 =
+            FWP_CONDITION_FLAG_IS_LOOPBACK | FWP_CONDITION_FLAG_IS_APPCONTAINER_LOOPBACK;
+        let mut entry = FWPM_FILTER0 {
+            subLayerKey: SUBLAYER_KEY, layerKey: APP_PERMIT_LAYERS[0],
+            numFilterConditions: 1, filterCondition: conditions.as_mut_ptr(),
+            ..Default::default()
+        };
+        entry.action.r#type = FWP_ACTION_PERMIT;
+        entry.weight.r#type = FWP_UINT8;
+        entry.weight.Anonymous.uint8 = filter::weight::APP;
+        let selected_filter = |mut item: FWPM_FILTER0, marker: &str| {
+            let mut text: Vec<u16> = marker.encode_utf16().chain([0]).collect();
+            item.displayData.description = PWSTR(text.as_mut_ptr());
+            // Only synthetic, locally backed objects. No engine is opened.
+            unsafe { per_app_key(&item) }.map(|scope| scope.is_some_and(|key| keys.contains(&key)))
+        };
+        assert!(selected_filter(entry, APP_PERMIT_DESCRIPTION).unwrap());
+        assert!(!selected_filter(entry, "AskWall: Settings -> Rules -> Allow Windows Update (svchost.exe)").unwrap());
+        assert!(selected_filter(entry, APP_BLOCK_DESCRIPTION).is_err());
+        for malformed in [
+            FWPM_FILTER0 { subLayerKey: GUID::zeroed(), ..entry },
+            FWPM_FILTER0 { layerKey: FWPM_LAYER_IPFORWARD_V4, ..entry },
+            FWPM_FILTER0 { filterCondition: std::ptr::null_mut(), ..entry },
+            FWPM_FILTER0 { numFilterConditions: 2, ..entry },
+        ] {
+            assert!(matches!(selected_filter(malformed, APP_PERMIT_DESCRIPTION), Err(InstallError::InvalidAppFilter(_))));
+        }
+        entry.weight.Anonymous.uint8 = filter::weight::RULE_USER;
+        assert!(!selected_filter(entry, APP_PERMIT_DESCRIPTION).unwrap());
+        entry.action.r#type = FWP_ACTION_BLOCK;
+        entry.weight.Anonymous.uint8 = filter::weight::APP_CONNECT_BLOCK;
+        assert!(selected_filter(entry, APP_BLOCK_DESCRIPTION).unwrap());
+        entry.layerKey = APP_PERMIT_LAYERS[3];
+        assert!(selected_filter(entry, APP_BLOCK_DESCRIPTION).is_err());
+        entry.numFilterConditions = 2;
+        entry.weight.Anonymous.uint8 = filter::weight::APP_BLOCK;
+        assert!(selected_filter(entry, APP_BLOCK_DESCRIPTION).unwrap());
+        conditions.swap(0, 1);
+        entry.filterCondition = conditions.as_mut_ptr();
+        assert!(selected_filter(entry, APP_BLOCK_DESCRIPTION).unwrap());
+        let mut other = br"\device\volume1\b\client.exe".to_vec();
+        blob.data = other.as_mut_ptr();
+        conditions[1].conditionValue.Anonymous.byteBlob = &mut blob;
+        entry.filterCondition = conditions.as_mut_ptr();
+        assert!(!selected_filter(entry, APP_BLOCK_DESCRIPTION).unwrap());
+        conditions[1].conditionValue.r#type = FWP_UINT32;
+        entry.filterCondition = conditions.as_mut_ptr();
+        assert!(selected_filter(entry, APP_BLOCK_DESCRIPTION).is_err());
+    }
 
     #[test]
     fn removed_updater_permits_do_not_prevent_first_install_or_replacement() {

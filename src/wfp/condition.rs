@@ -129,6 +129,9 @@ pub enum FilterCondition {
     RemoteAddrV6Range(Ipv6Addr, Ipv6Addr),
     Direction(Direction),
     AppPath(PathBuf),
+    /// Pin the WFP identity used to locate a previous per-app decision
+    /// through all layers of its replacement.
+    AppId(Vec<u8>),
     /// ICMP type (8-bit on the wire but the WFP condition is
     /// `FWP_UINT16`). Used by stealth-mode filters at the
     /// outbound-ICMP-error layers to block destination-unreachable
@@ -208,8 +211,8 @@ pub(super) fn compile(
         app_id_blobs: Vec::new(),
         ranges: Vec::new(),
         package_sids: Vec::new(),
-        sd_data: Vec::new(),
-        sd_blobs: Vec::new(),
+        blob_data: Vec::new(),
+        blobs: Vec::new(),
         natives: Vec::with_capacity(conditions.len()),
     };
 
@@ -285,6 +288,7 @@ pub(super) fn compile(
             }
 
             FilterCondition::AppPath(path) => storage.fc_app_id(path)?,
+            FilterCondition::AppId(bytes) => storage.fc_blob(bytes, true),
 
             FilterCondition::IcmpType(t) => fc_uint16(FWPM_CONDITION_ICMP_TYPE, *t),
 
@@ -309,13 +313,47 @@ pub(super) fn compile(
             FilterCondition::PackageSid(bytes) => storage.fc_package_sid(bytes),
 
             FilterCondition::ServiceSecurityDescriptor(bytes) => {
-                storage.fc_service_security_descriptor(bytes)
+                storage.fc_blob(bytes, false)
             }
         };
         storage.natives.push(native);
     }
 
     Ok(storage)
+}
+
+/// Resolve once, before the write transaction. Reusing the returned ID
+/// prevents a path change from redirecting only part of an update.
+pub(crate) fn resolved_app_id(path: PathBuf) -> Result<Vec<u8>, WfpError> {
+    let compiled = compile(&[FilterCondition::AppPath(path)])?;
+    // SAFETY: compiled owns the blob until after the copy.
+    unsafe { app_key(&compiled.natives[0]) }.map(|(_, id)| id.to_vec())
+        .ok_or(WfpError::AppIdFromFileName(windows::Win32::Foundation::ERROR_INVALID_DATA.0))
+}
+
+/// # Safety
+/// The condition and all pointers it owns must remain valid for the borrow,
+/// as with a live FwpmFilterEnum0 entry or CompiledConditions instance.
+pub(crate) unsafe fn app_key(cond: &FWPM_FILTER_CONDITION0) -> Option<(GUID, &[u8])> {
+    use windows::Win32::{Foundation::PSID, Security::GetLengthSid};
+    if cond.matchType != FWP_MATCH_EQUAL { return None; }
+    let value = &cond.conditionValue;
+    let field = cond.fieldKey;
+    let blob = unsafe {
+        match (field, value.r#type) {
+            (FWPM_CONDITION_ALE_APP_ID, FWP_BYTE_BLOB_TYPE) => value.Anonymous.byteBlob,
+            (FWPM_CONDITION_ALE_USER_ID, FWP_SECURITY_DESCRIPTOR_TYPE) => value.Anonymous.sd,
+            (FWPM_CONDITION_ALE_PACKAGE_ID, FWP_SID) => {
+                let sid = value.Anonymous.sid;
+                if sid.is_null() { return None; }
+                let size = GetLengthSid(PSID(sid.cast())) as usize;
+                return Some((field, std::slice::from_raw_parts(sid.cast(), size)));
+            }
+            _ => return None,
+        }.as_ref()?
+    };
+    if blob.data.is_null() || blob.size == 0 { return None; }
+    Some((field, unsafe { std::slice::from_raw_parts(blob.data, blob.size as usize) }))
 }
 
 /// Owning storage for compiled conditions. Drop only AFTER
@@ -355,15 +393,10 @@ pub(super) struct CompiledConditions {
     /// allocation address stable as the outer `Vec` grows, same
     /// rationale as `v4_masks`.
     package_sids: Vec<Box<Vec<u8>>>,
-    /// Self-relative security-descriptor bytes referenced by
-    /// `sd_blobs[i].data`. The `Vec<u8>` is boxed so the buffer
-    /// has a stable address even as `sd_data` grows.
-    sd_data: Vec<Box<Vec<u8>>>,
-    /// `FWP_BYTE_BLOB` headers wrapping the matching `sd_data[i]`.
-    /// One blob per `ServiceSecurityDescriptor` condition. Boxed
-    /// for stable address — the FWPM_FILTER_CONDITION0 carries a
-    /// raw pointer to one of these.
-    sd_blobs: Vec<Box<FWP_BYTE_BLOB>>,
+    /// Owned application IDs and self-relative security descriptors.
+    blob_data: Vec<Box<[u8]>>,
+    /// FWPM_FILTER_CONDITION0 holds a pointer to each boxed header.
+    blobs: Vec<Box<FWP_BYTE_BLOB>>,
     /// The compiled native conditions, in the same order as the
     /// input slice. Pointers within these reference into the three
     /// `Box` vecs above and into the WFP-heap blobs.
@@ -522,30 +555,26 @@ impl CompiledConditions {
         })
     }
 
-    /// Build a `FWPM_CONDITION_ALE_USER_ID` condition pointing at
-    /// our owned copy of the security-descriptor bytes, wrapped in
-    /// a stable-address `FWP_BYTE_BLOB` header. The kernel reads
-    /// both the header (size + data ptr) and the data buffer
-    /// directly. Mirrors the upstream simplewall byte-blob shape
-    /// in `wfp.c:1033-1038`.
-    fn fc_service_security_descriptor(
-        &mut self,
-        bytes: &[u8],
-    ) -> FWPM_FILTER_CONDITION0 {
-        let owned = Box::new(bytes.to_vec());
+    /// Keep both the blob header and its data stable until FwpmFilterAdd0.
+    fn fc_blob(&mut self, bytes: &[u8], file: bool) -> FWPM_FILTER_CONDITION0 {
+        let owned = Box::<[u8]>::from(bytes);
         let blob = Box::new(FWP_BYTE_BLOB {
             size: owned.len() as u32,
             data: owned.as_ptr() as *mut u8,
         });
         let blob_ptr: *mut FWP_BYTE_BLOB = blob.as_ref() as *const _ as *mut _;
-        self.sd_data.push(owned);
-        self.sd_blobs.push(blob);
+        self.blob_data.push(owned);
+        self.blobs.push(blob);
         FWPM_FILTER_CONDITION0 {
-            fieldKey: FWPM_CONDITION_ALE_USER_ID,
+            fieldKey: if file { FWPM_CONDITION_ALE_APP_ID } else { FWPM_CONDITION_ALE_USER_ID },
             matchType: FWP_MATCH_EQUAL,
             conditionValue: FWP_CONDITION_VALUE0 {
-                r#type: FWP_SECURITY_DESCRIPTOR_TYPE,
-                Anonymous: FWP_CONDITION_VALUE0_0 { sd: blob_ptr },
+                r#type: if file { FWP_BYTE_BLOB_TYPE } else { FWP_SECURITY_DESCRIPTOR_TYPE },
+                Anonymous: if file {
+                    FWP_CONDITION_VALUE0_0 { byteBlob: blob_ptr }
+                } else {
+                    FWP_CONDITION_VALUE0_0 { sd: blob_ptr }
+                },
             },
         }
     }
@@ -738,6 +767,24 @@ mod tests {
             assert_eq!(entry.conditionValue.r#type, FWP_UINT8);
             assert_eq!(unsafe { entry.conditionValue.Anonymous.uint8 }, 6);
         }
+    }
+
+    #[test]
+    fn app_update_preserves_typed_file_service_and_package_identity() {
+        // S-1-15-2-42 in binary form. No WFP or account lookup.
+        let sid = vec![1, 2, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 42, 0, 0, 0];
+        let compiled = compile(&[
+            FilterCondition::AppId(vec![1, 2, 3, 0]),
+            FilterCondition::ServiceSecurityDescriptor(vec![1, 2, 3, 0]),
+            FilterCondition::PackageSid(sid.clone()),
+            FilterCondition::RemotePort(443),
+        ]).unwrap();
+        let native = compiled.as_native_slice();
+        let key = |index: usize| unsafe { app_key(&native[index]) };
+        assert_eq!(key(0), Some((FWPM_CONDITION_ALE_APP_ID, &[1, 2, 3, 0][..])));
+        assert_eq!(key(1), Some((FWPM_CONDITION_ALE_USER_ID, &[1, 2, 3, 0][..])));
+        assert_eq!(key(2), Some((FWPM_CONDITION_ALE_PACKAGE_ID, sid.as_slice())));
+        assert_eq!(key(3), None);
     }
 
     /// Compilation produces one native condition per input.

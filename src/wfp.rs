@@ -20,7 +20,7 @@ pub mod sublayer;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWPM_DISPLAY_DATA0, FWPM_FILTER0, FWPM_SESSION0, FWPM_SUBLAYER0, FwpmEngineClose0,
-    FwpmEngineOpen0, FwpmFilterCreateEnumHandle0, FwpmFilterDeleteByKey0,
+    FwpmEngineOpen0, FwpmFilterCreateEnumHandle0,
     FwpmFilterDestroyEnumHandle0, FwpmFilterEnum0, FwpmFreeMemory0, FwpmProviderDeleteByKey0,
     FwpmSubLayerCreateEnumHandle0, FwpmSubLayerDeleteByKey0, FwpmSubLayerDestroyEnumHandle0,
     FwpmSubLayerEnum0, FwpmTransactionAbort0, FwpmTransactionBegin0, FwpmTransactionCommit0,
@@ -308,7 +308,7 @@ impl WfpEngine {
         // transaction the deletes are buffered and applied at
         // commit time — same difference as install.
         let tx = self.transaction_begin()?;
-        let report = tx.remove_provider(provider_key)?;
+        let report = tx.remove_provider::<WfpError>(provider_key, |_| Ok(()))?;
         tx.commit()?;
         Ok(report)
     }
@@ -316,8 +316,9 @@ impl WfpEngine {
     fn remove_provider_in_transaction(
         &self,
         provider_key: &GUID,
+        filters: &[filter::Filter],
     ) -> Result<CleanupReport, WfpError> {
-        let filters_deleted = self.delete_filters_for_provider(provider_key)?;
+        for filter in filters { filter.delete(self)?; }
         let sublayers_deleted = self.delete_sublayers_for_provider(provider_key)?;
 
         // Best-effort provider delete. FWP_E_PROVIDER_NOT_FOUND
@@ -336,7 +337,7 @@ impl WfpEngine {
         };
 
         Ok(CleanupReport {
-            filters_deleted,
+            filters_deleted: filters.len() as u32,
             sublayers_deleted,
             provider_deleted,
         })
@@ -350,6 +351,15 @@ impl WfpEngine {
     pub fn enumerate_filter_ids_for_provider(
         &self,
         provider_key: &GUID,
+    ) -> Result<Vec<u64>, WfpError> {
+        self.inspect_provider_filters(provider_key, |_| {})
+    }
+
+    /// The visitor borrows a WFP-owned filter only until the current batch is freed.
+    pub(crate) fn inspect_provider_filters(
+        &self,
+        provider_key: &GUID,
+        mut visit: impl FnMut(&FWPM_FILTER0),
     ) -> Result<Vec<u64>, WfpError> {
         const BATCH: u32 = 64;
         let mut enum_handle = HANDLE::default();
@@ -391,6 +401,7 @@ impl WfpEngine {
                     let pk_val = unsafe { *filter.providerKey };
                     if pk_val == *provider_key {
                         ids.push(filter.filterId);
+                        visit(filter);
                     }
                 }
                 let mut p = entries as *mut std::ffi::c_void;
@@ -402,76 +413,6 @@ impl WfpEngine {
             Ok(ids)
         })();
         let _ = unsafe { FwpmFilterDestroyEnumHandle0(self.handle, enum_handle) };
-        result
-    }
-
-    fn delete_filters_for_provider(&self, provider_key: &GUID) -> Result<u32, WfpError> {
-        const BATCH: u32 = 64;
-        let mut enum_handle = HANDLE::default();
-        let status =
-            unsafe { FwpmFilterCreateEnumHandle0(self.handle, None, &mut enum_handle) };
-        if status != ERROR_SUCCESS {
-            return Err(WfpError::FilterEnum(status));
-        }
-
-        let result = (|| -> Result<u32, WfpError> {
-            let mut deleted = 0u32;
-            loop {
-                let mut entries: *mut *mut FWPM_FILTER0 = std::ptr::null_mut();
-                let mut returned: u32 = 0;
-                let status = unsafe {
-                    FwpmFilterEnum0(
-                        self.handle,
-                        enum_handle,
-                        BATCH,
-                        &mut entries,
-                        &mut returned,
-                    )
-                };
-                if status != ERROR_SUCCESS {
-                    return Err(WfpError::FilterEnum(status));
-                }
-                if returned == 0 {
-                    break;
-                }
-                let slice: &[*mut FWPM_FILTER0] =
-                    unsafe { std::slice::from_raw_parts(entries, returned as usize) };
-                for &filter_ptr in slice {
-                    if filter_ptr.is_null() {
-                        continue;
-                    }
-                    let filter = unsafe { &*filter_ptr };
-                    if filter.providerKey.is_null() {
-                        continue;
-                    }
-                    let pk_val = unsafe { *filter.providerKey };
-                    if pk_val == *provider_key {
-                        let st = unsafe {
-                            FwpmFilterDeleteByKey0(self.handle, &filter.filterKey)
-                        };
-                        if st != ERROR_SUCCESS {
-                            let mut p = entries as *mut std::ffi::c_void;
-                            unsafe { FwpmFreeMemory0(&mut p) };
-                            return Err(WfpError::FilterDelete(st));
-                        }
-                        deleted += 1;
-                    }
-                }
-                // Free the WFP-heap array of pointers.
-                let mut p = entries as *mut std::ffi::c_void;
-                unsafe { FwpmFreeMemory0(&mut p) };
-
-                if returned < BATCH {
-                    break;
-                }
-            }
-            Ok(deleted)
-        })();
-
-        // Always destroy the enumeration handle, even if iteration
-        // errored.
-        let _ =
-            unsafe { FwpmFilterDestroyEnumHandle0(self.handle, enum_handle) };
         result
     }
 
@@ -564,13 +505,19 @@ pub struct Transaction<'a> {
 }
 
 impl Transaction<'_> {
-    /// Stage removal on this session. A replacement can now install its new
-    /// objects before the one commit that publishes the whole change.
-    pub(crate) fn remove_provider(
+    /// Validate and remove the same snapshot in one write transaction.
+    /// No deletion is staged until the caller has accepted every filter ID.
+    pub(crate) fn remove_provider<E: From<WfpError>>(
         &self,
         provider_key: &GUID,
-    ) -> Result<CleanupReport, WfpError> {
-        self.engine.remove_provider_in_transaction(provider_key)
+        check: impl FnOnce(&[u64]) -> Result<(), E>,
+    ) -> Result<CleanupReport, E> {
+        let mut filters = Vec::new();
+        let ids = self.engine.inspect_provider_filters(provider_key, |entry| {
+            filters.push(filter::Filter::from_installed(entry));
+        })?;
+        check(&ids)?;
+        self.engine.remove_provider_in_transaction(provider_key, &filters).map_err(Into::into)
     }
 
     /// Apply every buffered Fwpm*Add0 / Fwpm*Delete* call to the

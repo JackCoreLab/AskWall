@@ -8,7 +8,14 @@ The standalone EXE uses the current user's application data folder. For portable
 
 Run AskWall as administrator to manage protection and receive connection requests. If you're working remotely, make sure you have another way to access the PC before enabling protection.
 
-While the status bar shows **Checking apps · Read-only**, you can browse and search your saved apps. Rules already installed stay in effect. You can edit rules and respond to new connection requests once the check finishes.
+At startup, you can switch alerts on or off, turn off protection or change app checkboxes right away.
+
+- **Protection on** — When you uncheck an app or temporary access expires, AskWall immediately requests a rule update for that app. New permissions wait only for the selected files to be checked. If you check a group, its permissions take effect together. The status bar indicates when a selection is pending. Existing rules stay in effect until the update succeeds.
+- **Protection off** — Checking or unchecking an app only saves your choice. When you turn on protection, AskWall checks the apps that need access, then applies the rules together. Click **Cancel activation** while you wait to cancel the request. AskWall shows protection as on only after the rules are installed.
+
+If a required check cannot be completed, AskWall leaves protection off or skips rebuilding the rules. Existing rules stay in effect. The exception for ordinary apps confirmed missing is described under **Missing files** below.
+
+Closing the window keeps AskWall running in the tray. Exiting completely cancels selections still awaiting verification and any pending request to turn on protection manually. You can edit rules and respond to new connection requests after the startup check.
 
 Both editions use `AskWall.exe`. Open **Help → About** to check the version or select **GitHub** to visit the project.
 
@@ -60,7 +67,14 @@ Expand a row to see each file. A partial check means that only some components h
 
 With change detection on, an upgrade at the same path uses the same row. AskWall keeps the decision when the signing certificate, product and original filename match the saved identity and the file version increases. Temporary access keeps its original deadline. If a changed executable cannot be verified, a previous grant needs review. Blocked programs stay blocked.
 
-When AskWall discovers a new executable in a higher numbered version folder, it can replace a single old row if the old file is confirmed missing and the rest of the path matches. The same identity checks apply. Folder names may include a numeric revision, such as `4.18.26110.10-0`. The original decision and any temporary access deadline stay in effect. Versions that still coexist keep separate decisions. Ambiguous matches, protected entries and rule references prevent automatic moves. A new helper does not inherit another component's access.
+If an upgrade changes the path, AskWall updates the original entry only after confirming that the old file is gone.
+
+- **Ordinary apps** must pass the identity checks above. Only the version number in one folder may change, and it must increase. Folder names may include a numeric revision, such as `4.18.26110.10-0`.
+- **Store apps and built-in Windows packages** require Windows to confirm a single trusted newer version. The package family, architecture, resource ID and relative path of the executable within the package must match. With change detection on, an allowed file whose contents have changed must also pass the identity checks above or you’ll need to review its access.
+
+If there is only one possible match and both files still exist, AskWall checks repeatedly for about two seconds. Verification starts as soon as the old file disappears. AskWall grants no new access during the wait, and other apps’ alerts continue as usual.
+
+A verified upgrade keeps your original allow or block decision and any temporary access deadline. AskWall keeps the entries separate if both files remain after the wait, multiple versions could match, the entry is protected or a rule refers to it. A new helper does not inherit another component’s access.
 
 AskWall checks for changes at startup and every ten minutes while running. When loading a profile or enabling hash checks, AskWall can verify an ordinary app’s missing signing identity only if the current file still matches its saved hash. If verification fails, an allowed app may need a new decision after an upgrade. Windows hosts updated in place keep their original row. Refreshing the list only updates displayed details.
 

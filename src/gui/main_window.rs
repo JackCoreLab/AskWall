@@ -243,6 +243,9 @@ struct HostView {
 struct WndState {
     app: Box<App>,
     startup: std::cell::RefCell<Option<startup::Check>>,
+    grants: std::cell::RefCell<Vec<startup::Request>>,
+    background_review: std::cell::RefCell<Option<startup::Review>>,
+    unverified: std::cell::RefCell<std::collections::BTreeSet<std::path::PathBuf>>,
     /// HWND of the toolbar (the action-buttons row). Cached so
     /// `on_size` can MoveWindow it directly without `GetDlgItem`.
     toolbar: Cell<HWND>,
@@ -424,6 +427,7 @@ struct WndState {
     /// One live dialog per app. Closing without a decision leaves the app pending.
     pending_prompts:
         std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, PendingPrompt>>,
+    pending_upgrades: std::cell::RefCell<Vec<PendingUpgrade>>,
     next_prompt_id: Cell<u64>,
     /// Cached per-path icon indices into the system small-icon
     /// imagelist (same global imagelist Explorer uses). Filled
@@ -471,6 +475,9 @@ impl WndState {
         Self {
             app,
             startup: Default::default(),
+            grants: Default::default(),
+            background_review: Default::default(),
+            unverified: Default::default(),
             toolbar: Cell::new(HWND::default()),
             search: Cell::new(HWND::default()),
             tab: Cell::new(HWND::default()),
@@ -528,6 +535,7 @@ impl WndState {
             uwp_packages: std::cell::RefCell::new(Vec::new()),
             context_target: std::cell::RefCell::new(None),
             pending_prompts: std::cell::RefCell::new(std::collections::HashMap::new()),
+            pending_upgrades: Default::default(),
             next_prompt_id: Cell::new(1),
             apps_sort: Cell::new(AppsSortState::default()),
             connected_paths: std::cell::RefCell::new(std::collections::HashSet::new()),
@@ -1174,6 +1182,8 @@ unsafe extern "system" fn wnd_proc(
                 }
             } else if wparam.0 == TIMER_EVENT_DRAIN {
                 if let Some(state) = unsafe { state_ref(hwnd) } {
+                    startup::poll_grants(hwnd, state);
+                    startup::collect_background(state);
                     drain_events(hwnd, state);
                     inventory::drain(state);
                     inventory::tick(state);
@@ -1186,7 +1196,7 @@ unsafe extern "system" fn wnd_proc(
                 unsafe { let _ = KillTimer(hwnd, TIMER_POLICY_RETRY); }
                 if let Some(state) = unsafe { state_ref(hwnd) } {
                     if state.policy_pending.get() && state.filters_active() {
-                        reinstall_filters_if_active(hwnd, state);
+                        startup::retry(hwnd, state);
                     }
                 }
             } else if wparam.0 == TIMER_APP_EXPIRY {
@@ -1312,6 +1322,7 @@ fn on_tray_message(hwnd: HWND, lparam: LPARAM) {
                 let s = state.app.settings.borrow();
                 super::tray::TrayMenuState {
                     checking: state.startup.borrow().is_some(),
+                    enabling: startup::enabling(state),
                     protection: state.protection.get(),
                     enable_notifications: s.enable_notifications,
                     error_log_exists: error_log_target().is_file(),
@@ -1543,6 +1554,7 @@ fn note_events_unavailable(state: &WndState) {
 
 fn publish_protection(hwnd: HWND, state: &WndState, active: Option<bool>) {
     state.protection.set(active);
+    if active != Some(true) { state.pending_upgrades.borrow_mut().clear(); }
     if active == Some(false) {
         track_proxy_settings(hwnd, state, None);
     }
@@ -1577,32 +1589,6 @@ fn publish_filter_probe(
     // retry path after an active policy has actually been observed.
     if state.policy_pending.get() && active.is_some() {
         mark_policy_pending(hwnd, state, state.filters_active());
-    }
-}
-
-/// Reconcile saved intent with BFE even if an older generation survived
-/// a crash or a failed update. Do not take ownership of a CLI-only install.
-fn try_auto_enable_filters_at_startup(hwnd: HWND, state: &WndState) {
-    use windows::Win32::UI::Shell::IsUserAnAdmin;
-    if !state.app.settings.borrow().filters_active_persisted {
-        eprintln!("amwall: auto-enable filters: skipping (persisted choice was off)");
-        return;
-    }
-    if !unsafe { IsUserAnAdmin() }.as_bool() {
-        eprintln!(
-            "amwall: auto-enable filters: skipping (not elevated; would need admin to install)"
-        );
-        return;
-    }
-    if state.filters_active() {
-        reinstall_filters_if_active(hwnd, state);
-        return;
-    }
-    match crate::wfp::WfpEngine::open() {
-        Ok(engine) => {
-            apply_current_policy(hwnd, state, &engine);
-        }
-        Err(e) => show_filter_error(hwnd, state, &t!("status.engine_failed"), &e.to_string()),
     }
 }
 
@@ -1650,7 +1636,7 @@ fn sync_toolbar_switches(state: &WndState) {
     let toolbar = state.toolbar.get();
     if toolbar.0 == 0 { return; }
     let notifications = state.app.settings.borrow().enable_notifications;
-    toolbar::set_switches(toolbar, state.protection.get(), notifications);
+    toolbar::set_switches(toolbar, state.protection.get(), notifications, startup::enabling(state));
     // A changed translated label can move commands or search to another row.
     if !state.initializing.get() {
         let parent = unsafe { windows::Win32::UI::WindowsAndMessaging::GetParent(toolbar) };
@@ -1675,6 +1661,7 @@ fn on_toggle_notifications(hwnd: HWND) {
         return;
     }
     state.app.settings.replace(updated);
+    if !new_value { silence_upgrades(state); }
     sync_toolbar_switches(state);
     let key = toolbar::notifications_key(new_value);
     set_status_text(state.status.get(), 0, &t!(key));
@@ -2008,19 +1995,27 @@ fn reconcile_timers(hwnd: HWND, state: &WndState) {
 }
 
 fn expire_timed_apps(hwnd: HWND, state: &WndState) -> bool {
-    let expired = crate::decisions::revoke_timers(
-        &mut state.app.profile.borrow_mut().apps, crate::decisions::now(),
-    );
+    let expired = take_expired(&mut state.app.profile.borrow_mut().apps, crate::decisions::now());
     arm_expiry(hwnd, state);
-    if expired == 0 { return false; }
+    if expired.is_empty() { return false; }
     let saved = save_profile_to_disk(state);
+    let applied = apply_target_rules(hwnd, state, &expired);
     populate_apps_tab(state);
     on_tab_change(hwnd);
     repaint_active_apps_listview(hwnd, state);
-    if reinstall_filters_if_active(hwnd, state) && saved {
-        set_status_text(state.status.get(), 0, &t!("status.cleared_timers", count = expired));
+    if applied && saved && !state.policy_pending.get() {
+        set_status_text(state.status.get(), 0, &t!("status.cleared_timers", count = expired.len()));
     }
     true
+}
+
+fn take_expired(apps: &mut [crate::profile::App], now: i64) -> Vec<crate::profile::App> {
+    let mut expired = Vec::new();
+    for app in apps.iter_mut().filter(|a| crate::decisions::is_expired(a, now)) {
+        crate::decisions::choose(app, false);
+        expired.push(app.clone());
+    }
+    expired
 }
 
 /// Classify drops without touching the window or the filtering engine.
@@ -2186,33 +2181,127 @@ fn path_is_referenced(
     })
 }
 
-fn verified_replacement(
-    state: &WndState,
-    profile: &crate::profile::Profile,
-    path: &std::path::Path,
-) -> Option<(usize, crate::profile::App)> {
-    use super::trusted_update;
-    if !state.app.settings.borrow().use_hashes || !trusted_update::is_versioned(path) {
-        return None;
-    }
-    // Avoid reading or verifying unrelated executables during event draining.
-    let old = profile.apps.iter().find(|a| {
-        a.update_identity.is_some() && trusted_update::same_component_path(&a.path, path)
-    })?;
-    if state.pending_prompts.borrow().contains_key(&old.path)
+fn upgrade_index(
+    state: &WndState, profile: &crate::profile::Profile, path: &std::path::Path,
+) -> Option<usize> {
+    let pin = state.app.settings.borrow().use_hashes;
+    let index = super::trusted_update::predecessor(&profile.apps, path, pin, crate::decisions::now())?;
+    let old = &profile.apps[index];
+    if startup::changing(state, old) || state.pending_prompts.borrow().contains_key(&old.path)
         || path_is_referenced(state, profile, &old.path, path)
-        || !crate::package_identity::definitely_missing(&old.path)
     {
         return None;
     }
-    trusted_update::replacement(&profile.apps, path)
+    Some(index)
 }
 
-fn auto_catalog_drops(
+// Hold neither a write lock on the installation nor an allowance for the new
+// path while an updater is removing its old image. Duplicate drops do not
+// restart the grace period. Only the UI thread can publish a decision.
+struct PendingUpgrade {
+    old: crate::profile::App,
+    path: std::path::PathBuf,
+    remote: Option<String>,
+    observed: std::fs::File,
+    deadline: std::time::Instant,
+    retry: std::time::Instant,
+    reader: Option<std::thread::JoinHandle<Option<super::trusted_update::Replacement>>>,
+    cancelled: bool,
+}
+
+fn silence_upgrades(state: &WndState) {
+    for check in state.pending_upgrades.borrow_mut().iter_mut() { check.remote = None; }
+}
+
+impl PendingUpgrade {
+    fn ready(&mut self, pin: bool, available: &mut usize) -> bool {
+        use crate::package_identity::{definitely_missing, present_file};
+        if self.cancelled { return true; }
+        if let Some(reader) = &self.reader { return reader.is_finished(); }
+        let now = std::time::Instant::now();
+        if now < self.retry { return false; }
+        if !definitely_missing(&self.old.path) {
+            if now >= self.deadline || !present_file(&self.old.path) { return true; }
+            self.retry = now + std::time::Duration::from_millis(200);
+            return false;
+        }
+        if *available == 0 { return false; }
+        let old = self.old.clone();
+        let path = self.path.clone();
+        self.reader = std::thread::Builder::new().name("AskWall upgrade".into())
+            .spawn(move || super::trusted_update::replacement(&old, &path, pin)).ok();
+        if self.reader.is_none() { return true; }
+        *available -= 1;
+        false
+    }
+
+    fn finish(
+        &mut self, state: &WndState, profile: &crate::profile::Profile,
+    ) -> Option<(usize, super::trusted_update::Replacement)> {
+        if self.cancelled { return None; }
+        let checked = self.reader.take()?.join().ok()??;
+        let index = upgrade_index(state, profile, &self.path)?;
+        if profile.apps[index] != self.old || !checked.matches(&self.old, &self.observed) {
+            return None;
+        }
+        Some((index, checked))
+    }
+}
+
+fn undecided(path: &std::path::Path) -> crate::profile::App {
+    crate::profile::App {
+        path: path.to_owned(),
+        is_enabled: false,
+        is_silent: false,
+        explicit_block: false,
+        prompt_shown: false,
+        is_undeletable: false,
+        timestamp: crate::decisions::now(),
+        timer: 0,
+        hash: None,
+        update_identity: None,
+        review_change: false,
+        comment: None,
+    }
+}
+
+// Share one check between connection events and "Show in list". Return
+// the existing row so viewing a pending update cannot create a duplicate.
+fn queue_upgrade(
+    state: &WndState, profile: &crate::profile::Profile, path: &std::path::Path, remote: Option<&String>,
+) -> Option<std::path::PathBuf> {
+    let mut upgrades = state.pending_upgrades.borrow_mut();
+    if let Some(check) = upgrades.iter_mut().find(|c| c.path == path
+        || crate::package_identity::same_application(&c.path, path))
+    {
+        if check.remote.is_none() { check.remote = remote.cloned(); }
+        return Some(check.old.path.clone());
+    }
+    // Check for competing versions before accepting any completed result.
+    if let Some(other) = upgrades.iter_mut().find(|c|
+        super::trusted_update::same_component_path(&c.path, path)
+            || crate::package_identity::same_package_component(&c.path, path))
+    {
+        other.cancelled = true;
+        return None;
+    }
+    let index = upgrade_index(state, profile, path)?;
+    let observed = super::app_metadata::local_executable(path)?;
+    let now = std::time::Instant::now();
+    let old = &profile.apps[index];
+    upgrades.push(PendingUpgrade {
+        old: old.clone(), path: path.to_owned(), observed, remote: remote.cloned(),
+        deadline: now + std::time::Duration::from_secs(2), retry: now,
+        reader: None, cancelled: false,
+    });
+    Some(old.path.clone())
+}
+
+fn catalog_drops(
     hwnd: HWND,
     state: &WndState,
     events: &[crate::wfp::events::NetEvent],
-) -> Vec<(std::path::PathBuf, String)> {
+) -> (Vec<(std::path::PathBuf, String)>, bool) {
     use crate::wfp::events::NetEvent;
     let mut new_apps: Vec<(std::path::PathBuf, Option<String>)> = Vec::new();
     let mut new_indices = std::collections::HashMap::new();
@@ -2286,87 +2375,83 @@ fn auto_catalog_drops(
         }
     }
 
-    if new_apps.is_empty() {
-        return for_prompt;
+    if new_apps.is_empty() && state.pending_upgrades.borrow().is_empty() {
+        return (for_prompt, false);
+    }
+    let mut profile = state.app.profile.borrow_mut();
+    let settings = state.app.settings.borrow();
+    let quiet = !settings.enable_notifications
+        || (!new_apps.is_empty() && settings.notification_fullscreen_silent && is_user_in_fullscreen());
+    for (path, remote) in new_apps {
+        if app_index(&profile.apps, &path).is_some() { continue; }
+        if queue_upgrade(state, &profile, &path, remote.as_ref().filter(|_| !quiet)).is_some() {
+            continue;
+        }
+        profile.apps.push(undecided(&path));
+        if let Some(remote) = remote { for_prompt.push((path, remote)); }
     }
 
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-
-    // A new executable remains undecided unless it replaces one unique,
-    // verified component. Resolve competing successors before changing any row.
-    let versions: Vec<_> = new_indices.keys()
-        .filter(|path| super::trusted_update::is_versioned(path)).collect();
+    let mut upgrades = state.pending_upgrades.borrow_mut();
+    if upgrades.is_empty() || (state.tab.get().0 != 0 && !inventory::can_update_rows(state)) {
+        return (for_prompt, false);
+    }
     let mut upgraded = Vec::new();
-    {
-        let mut profile = state.app.profile.borrow_mut();
-        for (path, remote) in new_apps {
-            if app_index(&profile.apps, &path).is_some() {
-                continue;
-            }
-            if !versions.is_empty() && versions.iter()
-                .filter(|other| super::trusted_update::same_component_path(other, &path))
-                .take(2).count() == 1
-            {
-                if let Some((index, next)) = verified_replacement(state, &profile, &path) {
-                    upgraded.push((index, std::mem::replace(&mut profile.apps[index], next)));
-                    continue;
-                }
-            }
-            if let Some(index) = crate::package_identity::previous_version(&profile.apps, &path) {
-                let old = &profile.apps[index];
-                let referenced = path_is_referenced(state, &profile, &old.path, &path);
-                // Never expand a path-scoped custom rule or bypass a pinned hash.
-                // Such updates stay blocked until reviewed in the application list.
-                if !referenced && !state.pending_prompts.borrow().contains_key(&old.path)
-                    && (old.explicit_block || old.is_enabled || old.is_silent || old.prompt_shown)
-                {
-                    let current = if old.is_enabled && state.app.settings.borrow().use_hashes {
-                        crate::hash::sha256_file(&path)
-                    } else { None };
-                    let mut next = old.clone();
-                    crate::decisions::follow_update(&mut next, path.clone(), current, state.app.settings.borrow().use_hashes);
-                    if let Some(remote) = remote.filter(|_| should_show_connect_prompt(&next, false)) {
-                        for_prompt.push((path, remote));
-                    }
-                    upgraded.push((index, std::mem::replace(&mut profile.apps[index], next)));
-                    continue;
-                }
-            }
-            let app = crate::profile::App {
-                path: path.clone(),
-                is_enabled: false,
-                is_silent: false,
-                explicit_block: false,
-                prompt_shown: false,
-                is_undeletable: false,
-                timestamp: now,
-                timer: 0,
-                hash: None,
-                update_identity: None,
-                review_change: false,
-                comment: None,
-            };
-            profile.apps.push(app);
-            if let Some(remote) = remote {
-                for_prompt.push((path, remote));
-            }
-        }
-    }
-
-    if !upgraded.is_empty() {
-        if save_profile_to_disk(state) {
-            reinstall_filters_if_active(hwnd, state);
+    let mut available = 2usize.saturating_sub(upgrades.iter().filter(|c| c.reader.is_some()).count());
+    upgrades.retain_mut(|check| {
+        if !check.ready(settings.use_hashes, &mut available) { return true; }
+        if app_index(&profile.apps, &check.path).is_some() { return false; }
+        let prompt = if let Some((index, checked)) = check.finish(state, &profile) {
+            let prompt = should_show_connect_prompt(&checked.next, false);
+            upgraded.push((index, checked));
+            prompt
         } else {
-            let mut profile = state.app.profile.borrow_mut();
-            for (index, previous) in upgraded { profile.apps[index] = previous; }
-            for_prompt.retain(|(p, _)| profile.apps.iter().any(|a| a.path == *p));
+            profile.apps.push(undecided(&check.path));
+            true
+        };
+        if prompt {
+            if let Some(remote) = check.remote.take() { for_prompt.push((check.path.clone(), remote)); }
         }
-        populate_apps_tab(state);
+        false
+    });
+    drop(settings);
+    drop(profile);
+    drop(upgrades);
+
+    if upgraded.is_empty() { return (for_prompt, false); }
+    let saved = commit_upgrades(state, upgraded, || refresh_active_policy(hwnd, state));
+    if !saved {
+        // An error dialog can pump the expiry timer during the attempted
+        // install. Schedule the restored path even if its deadline just passed.
+        arm_expiry(hwnd, state);
+        let profile = state.app.profile.borrow();
+        for_prompt.retain(|(p, _)| profile.apps.iter().any(|a| a.path == *p));
     }
-    for_prompt
+    (for_prompt, saved)
+}
+
+// The transaction replaces both paths. Keep every file locked until it
+// returns. On failure the old path must still receive revocations and expiry.
+fn commit_upgrades(
+    state: &WndState,
+    mut changes: Vec<(usize, super::trusted_update::Replacement)>,
+    submit: impl FnOnce() -> bool,
+) -> bool {
+    let mut swap = || {
+        let mut profile = state.app.profile.borrow_mut();
+        for (index, checked) in &mut changes {
+            std::mem::swap(&mut profile.apps[*index], &mut checked.next);
+        }
+    };
+    swap();
+    // Check the proposed paths. This upgrade can resolve a missing timed
+    // permit, but it cannot authorize another file awaiting a fresh check.
+    let ready = !state.policy_pending.get()
+        || startup::installable_profile(state, &state.app.profile.borrow()).is_some();
+    let saved = ready && save_profile_to_disk(state);
+    if saved && submit() { return true; }
+    swap();
+    if saved { save_profile_to_disk(state); }
+    false
 }
 
 fn should_show_connect_prompt(app: &crate::profile::App, already_pending: bool) -> bool {
@@ -2794,6 +2879,10 @@ fn take_current_prompt(
 
 fn cancel_changed_prompts(state: &WndState) {
     let profile = state.app.profile.borrow();
+    for check in state.pending_upgrades.borrow_mut().iter_mut() {
+        check.cancelled |= !profile.apps.contains(&check.old)
+            || profile.apps.iter().any(|app| app.path == check.path);
+    }
     state.pending_prompts.borrow_mut().retain(|_, prompt| {
         let unchanged = profile
             .apps
@@ -2807,6 +2896,7 @@ fn cancel_changed_prompts(state: &WndState) {
 }
 
 fn cancel_all_prompts(state: &WndState) {
+    state.pending_upgrades.borrow_mut().clear();
     for (_, prompt) in state.pending_prompts.borrow_mut().drain() {
         super::connect_dialog::cancel(prompt.parent, prompt.id);
     }
@@ -2957,12 +3047,12 @@ fn drain_events(hwnd: HWND, state: &WndState) {
     }
     let filters_active = state.filters_active();
     let old_count = state.app.profile.borrow().apps.len();
-    let new_apps = if filters_active && !batch.is_empty() {
-        auto_catalog_drops(hwnd, state, &batch)
+    let (new_apps, upgraded) = if (filters_active && !batch.is_empty()) || !state.pending_upgrades.borrow().is_empty() {
+        catalog_drops(hwnd, state, if filters_active { &batch } else { &[] })
     } else {
-        Vec::new()
+        (Vec::new(), false)
     };
-    let profile_changed = state.app.profile.borrow().apps.len() != old_count;
+    let profile_changed = upgraded || state.app.profile.borrow().apps.len() != old_count;
 
     // Reserve before list updates. The inventory worker prepares each alert.
     let notify = state.app.settings.borrow().enable_notifications;
@@ -2979,7 +3069,7 @@ fn drain_events(hwnd: HWND, state: &WndState) {
     }
 
     if profile_changed {
-        save_profile_to_disk(state);
+        if !upgraded { save_profile_to_disk(state); }
         populate_apps_tab(state);
     }
     // Do not run on_tab_change here: it re-enumerates the selected tab and
@@ -3340,8 +3430,8 @@ fn on_tab_change(hwnd: HWND) {
 
 /// Update the count without rebuilding or re-enumerating the selected view.
 fn update_item_count(state: &WndState, slot: usize) {
-    if state.startup.borrow().is_some() {
-        set_status_text(state.status.get(), 1, &t!("status.startup_check"));
+    if let Some(key) = startup::status(state) {
+        set_status_text(state.status.get(), 1, &t!(key));
         return;
     }
     show_item_count(state, slot);
@@ -3391,7 +3481,7 @@ fn on_command(hwnd: HWND, id: u32, notif: u32) {
         return;
     }
     let id = id as u16;
-    if !startup::read_only_command(id)
+    if !startup::available(id)
         && unsafe { state_ref(hwnd) }.is_some_and(|s| s.startup.borrow().is_some())
     {
         return;
@@ -3952,26 +4042,12 @@ fn show_app_in_list(hwnd: HWND, state: &WndState, path: &std::path::Path) {
     if path.as_os_str().is_empty() {
         return;
     }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
     let mut known = {
         let profile = state.app.profile.borrow();
         app_index(&profile.apps, path).map(|i| profile.apps[i].path.clone())
     };
     if known.is_none() {
-        let update = verified_replacement(state, &state.app.profile.borrow(), path);
-        if let Some((index, next)) = update {
-            let previous = std::mem::replace(&mut state.app.profile.borrow_mut().apps[index], next);
-            if !save_profile_to_disk(state) {
-                state.app.profile.borrow_mut().apps[index] = previous;
-                return;
-            }
-            reinstall_filters_if_active(hwnd, state);
-            state.rows_dirty[0].set(true);
-            known = Some(path.to_path_buf());
-        }
+        known = queue_upgrade(state, &state.app.profile.borrow(), path, None);
     }
     let path = known.as_deref().unwrap_or(path);
     let added = {
@@ -3979,20 +4055,7 @@ fn show_app_in_list(hwnd: HWND, state: &WndState, path: &std::path::Path) {
         if known.is_some() {
             false
         } else {
-            profile.apps.push(crate::profile::App {
-                path: path.to_path_buf(),
-                is_enabled: false,
-                is_silent: false,
-                explicit_block: false,
-                prompt_shown: false,
-                is_undeletable: false,
-                timestamp: now,
-                timer: 0,
-                hash: None,
-                update_identity: None,
-                review_change: false,
-                comment: None,
-            });
+            profile.apps.push(undecided(path));
             true
         }
     };
@@ -4744,6 +4807,16 @@ fn on_listview_checkbox_toggle(hwnd: HWND, listview_id: i32, row: i32, new_enabl
             )
         };
         let Some(target) = target else { return; };
+        if listview_id == IDC_APPS_PROFILE {
+            let selection = AccessSelection::new(&state.app.profile.borrow(), [target.binary_path]);
+            if new_enabled && target.system_host {
+                set_checkbox_image(&state.applying_checkbox, lv, row, 1);
+            }
+            if selection.approve(&state.app.profile, new_enabled, |items| confirm_access(hwnd, items)) {
+                startup::stage(hwnd, state, &selection, new_enabled, true);
+            }
+            return;
+        }
         if new_enabled && target.system_host {
             // Restore the saved image before the modal loop. Only a committed
             // decision repaints the checkbox as checked.
@@ -4764,14 +4837,14 @@ fn on_listview_checkbox_toggle(hwnd: HWND, listview_id: i32, row: i32, new_enabl
     let mut repopulate_internal_id: Option<i32> = None;
 
     match listview_id {
-        IDC_APPS_PROFILE | IDC_APPS_SERVICE | IDC_APPS_UWP => {
-            if let Some(path) = app_path.filter(|p| !p.as_os_str().is_empty()) {
+        IDC_APPS_SERVICE | IDC_APPS_UWP => {
+            if let Some(path) = app_path.as_ref().filter(|p| !p.as_os_str().is_empty()) {
                 let Ok(mut profile) = state.app.profile.try_borrow_mut() else { return; };
-                if let Some(app) = profile.apps.iter_mut().find(|a| a.path == path) {
+                if let Some(app) = profile.apps.iter_mut().find(|a| a.path == *path) {
                     profile_dirty = super::app_properties::set_app_checkbox(app, new_enabled);
-                } else if listview_id != IDC_APPS_PROFILE {
+                } else {
                     profile.apps.push(crate::profile::App {
-                        path,
+                        path: path.clone(),
                         is_enabled: new_enabled,
                         is_silent: false,
                         explicit_block: !new_enabled,
@@ -4821,9 +4894,6 @@ fn on_listview_checkbox_toggle(hwnd: HWND, listview_id: i32, row: i32, new_enabl
         _ => {}
     }
 
-    if profile_dirty && repopulate_apps_id.is_some() {
-        capture_decision_baselines(state);
-    }
     let saved = profile_dirty && save_profile_to_disk(state);
     if profile_dirty && !saved {
         state.app.profile.replace(previous);
@@ -4846,7 +4916,14 @@ fn on_listview_checkbox_toggle(hwnd: HWND, listview_id: i32, row: i32, new_enabl
     }
     if saved {
         arm_expiry(hwnd, state);
-        reinstall_filters_if_active(hwnd, state);
+        if repopulate_apps_id.is_some() {
+            // Services and Store packages are keyed by service name / SID.
+            let targets = state.app.profile.borrow().apps.iter()
+                .filter(|a| Some(&a.path) == app_path.as_ref()).cloned().collect::<Vec<_>>();
+            apply_target_rules(hwnd, state, &targets);
+        } else {
+            reinstall_filters_if_active(hwnd, state);
+        }
     }
 }
 
@@ -5125,6 +5202,12 @@ fn apply_access(
     if (duration != 0 && affected != 1)
         || !selection.approve(&state.app.profile, enable, |items| confirm_access(hwnd, items))
     {
+        return;
+    }
+    if duration == 0 && selection.saved.len() == affected
+        && selection.saved.iter().all(|a| a.kind() == crate::profile::AppKind::File)
+    {
+        startup::stage(hwnd, state, selection, enable, false);
         return;
     }
 
@@ -5816,6 +5899,10 @@ fn on_enable_filters(hwnd: HWND) {
         return;
     }
 
+    if state.protection.get() == Some(false) {
+        if startup::toggle_enable(hwnd, state) || startup::prepare_enable(hwnd, state) { return; }
+    }
+
     let engine = match crate::wfp::WfpEngine::open() {
         Ok(e) => e,
         Err(e) => {
@@ -5824,16 +5911,6 @@ fn on_enable_filters(hwnd: HWND) {
         }
     };
 
-    // An unknown switch is a read-only retry. A stale "enable" must never
-    // turn off a policy installed by another instance.
-    if state.protection.get() != Some(true) {
-        let retry = state.protection.get().is_none();
-        let probe = engine.enumerate_filter_ids_for_provider(&crate::install::PROVIDER_KEY);
-        if retry || !matches!(&probe, Ok(ids) if ids.is_empty()) {
-            publish_filter_probe(hwnd, state, probe);
-            return;
-        }
-    }
     if state.filters_active() {
         let report = match crate::install::uninstall(&engine) {
             Ok(report) => report,
@@ -5842,6 +5919,7 @@ fn on_enable_filters(hwnd: HWND) {
                 return;
             }
         };
+        startup::cancel_enable(state);
         mark_policy_pending(hwnd, state, false);
         track_proxy_settings(hwnd, state, None);
         state.amwall_filter_ids.borrow_mut().clear();
@@ -5869,13 +5947,20 @@ fn on_enable_filters(hwnd: HWND) {
         );
         return;
     }
-    if !apply_current_policy(hwnd, state, &engine) && !state.filters_active() {
+    enable_if_off(hwnd, state, &engine);
+}
+
+// A deferred enable is an explicit request, never another toggle. An
+// unknown state is a read-only retry even if the probe now finds no filters.
+fn enable_if_off(hwnd: HWND, state: &WndState, engine: &crate::wfp::WfpEngine) {
+    let probe = engine.enumerate_filter_ids_for_provider(&crate::install::PROVIDER_KEY);
+    if state.protection.get().is_none() || !matches!(&probe, Ok(ids) if ids.is_empty()) {
+        publish_filter_probe(hwnd, state, probe);
         return;
     }
-
-    // A first install with missing permits is still on, but has already
-    // reported its incomplete state and must not be relabelled as success.
-    persist_filters_active(hwnd, state, true);
+    if apply_current_policy(hwnd, state, engine) {
+        persist_filters_active(hwnd, state, true);
+    }
 }
 
 /// A failed save must be visible: the next launch may restore an older choice.
@@ -5957,27 +6042,94 @@ fn check_proxy_settings(hwnd: HWND, state: &WndState) {
     reinstall_filters_if_active(hwnd, state);
 }
 
+/// Never turn a failed or stale incremental write into a full install while
+/// other applications are still being verified.
+fn apply_target_rules(hwnd: HWND, state: &WndState, apps: &[crate::profile::App]) -> bool {
+    startup::forget_revoked(state, apps);
+    if apps.is_empty() || state.protection.get() == Some(false) { return true; }
+    if !state.filters_active() {
+        state.policy_pending.set(true);
+        set_status_text(state.status.get(), 0, &t!("status.filters_unknown"));
+        return false;
+    }
+    let result = commit_target_rules(state, |ids| {
+        let engine = crate::wfp::WfpEngine::open()?;
+        let (_, defaults) = state.app.settings.borrow().policy();
+        crate::install::replace_app_filters(&engine, apps, &defaults, ids)
+    });
+    if let Err(error) = result {
+        let stale = matches!(error, crate::install::InstallError::PolicyChanged);
+        if stale {
+            policy_changed(hwnd, state);
+        } else {
+            startup::cancel_enable(state);
+        }
+        show_filter_error(hwnd, state, &t!("status.install_failed"), &error.to_string());
+        if !stale && state.filters_active() { mark_policy_pending(hwnd, state, true); }
+        return false;
+    }
+    true
+}
+
+// Never restore over an external policy change. In particular a delayed
+// retry must not re-enable protection after another instance disabled it.
+fn policy_changed(hwnd: HWND, state: &WndState) {
+    state.pending_upgrades.borrow_mut().clear();
+    startup::cancel_enable(state);
+    mark_policy_pending(hwnd, state, false);
+    track_proxy_settings(hwnd, state, None);
+    let probe = crate::wfp::WfpEngine::open().and_then(|engine| {
+        engine.enumerate_filter_ids_for_provider(&crate::install::PROVIDER_KEY)
+    });
+    *state.categorized_filter_ids.borrow_mut() = Default::default();
+    publish_filter_probe(hwnd, state, probe);
+}
+
+fn commit_target_rules(
+    state: &WndState,
+    commit: impl FnOnce(&std::collections::HashSet<u64>)
+        -> Result<(Vec<u64>, Vec<u64>), crate::install::InstallError>,
+) -> Result<(), crate::install::InstallError> {
+    let (removed, added) = commit(&state.amwall_filter_ids.borrow())?;
+    let mut ids = state.amwall_filter_ids.borrow_mut();
+    for id in &removed { ids.remove(id); }
+    ids.extend(&added);
+    let mut categories = state.categorized_filter_ids.borrow_mut();
+    categories.per_app.retain(|id| ids.contains(id));
+    categories.per_app.extend(added);
+    Ok(())
+}
+
 /// All GUI installs use one transaction. Publish IDs only after the commit
 /// so a failed rebuild leaves both the previous policy and its caches intact.
 fn apply_current_policy(hwnd: HWND, state: &WndState, engine: &crate::wfp::WfpEngine) -> bool {
-    if capture_decision_baselines(state) { save_profile_to_disk(state); }
     let result = {
         let (blocklist, global_rules) = state.app.settings.borrow().policy();
-        crate::install::install_with_internal(
+        let saved = state.app.profile.borrow();
+        let Some(profile) = startup::installable_profile(state, &saved) else {
+            set_status_text(state.status.get(), 0, &t!("status.startup_unverified"));
+            return false;
+        };
+        crate::install::install_with_snapshot(
             engine,
-            &state.app.profile.borrow(),
+            &profile,
             Some(&state.app.internal_profile),
             &blocklist,
             &global_rules,
             true,
+            Some(&state.amwall_filter_ids.borrow()),
         )
     };
-    let (report, incomplete) = match result {
-        Ok(report) => (report, None),
-        Err(crate::install::InstallError::Incomplete { failed, detail, applied: Some(report) }) => {
-            (*report, Some((failed, detail)))
+    let report = match result {
+        Ok(report) => report,
+        Err(crate::install::InstallError::Incomplete { failed, detail, .. }) => {
+            show_filter_error(hwnd, state, &t!("status.install_incomplete", failed = failed), &detail);
+            return false;
         }
         Err(e) => {
+            if matches!(e, crate::install::InstallError::PolicyChanged) {
+                policy_changed(hwnd, state);
+            }
             eprintln!("AskWall: install failed: {e}");
             show_filter_error(hwnd, state, &t!("status.install_failed"), &e.to_string());
             return false;
@@ -5989,10 +6141,6 @@ fn apply_current_policy(hwnd: HWND, state: &WndState, engine: &crate::wfp::WfpEn
     track_proxy_settings(hwnd, state, report.local_proxies);
     if !state.filters_active() {
         publish_protection(hwnd, state, Some(true));
-    }
-    if let Some((failed, detail)) = incomplete {
-        show_filter_error(hwnd, state, &t!("status.install_incomplete", failed = failed), &detail);
-        return false;
     }
     set_status_text(state.status.get(), 0, &t!("status.filters_enabled"));
     set_status_text(
@@ -6032,6 +6180,11 @@ fn mark_policy_pending(hwnd: HWND, state: &WndState, pending: bool) {
 }
 
 fn reinstall_filters_if_active(hwnd: HWND, state: &WndState) -> bool {
+    if state.filters_active() && capture_decision_baselines(state) { save_profile_to_disk(state); }
+    refresh_active_policy(hwnd, state)
+}
+
+fn refresh_active_policy(hwnd: HWND, state: &WndState) -> bool {
     match state.protection.get() {
         Some(false) => return true,
         None => {
@@ -6041,6 +6194,7 @@ fn reinstall_filters_if_active(hwnd: HWND, state: &WndState) -> bool {
         }
         Some(true) => {}
     }
+    let previous = state.amwall_filter_ids.borrow().clone();
     let applied = match crate::wfp::WfpEngine::open() {
         Ok(engine) => apply_current_policy(hwnd, state, &engine),
         Err(e) => {
@@ -6048,7 +6202,8 @@ fn reinstall_filters_if_active(hwnd: HWND, state: &WndState) -> bool {
             false
         }
     };
-    mark_policy_pending(hwnd, state, !applied && state.filters_active());
+    let retry = !applied && state.filters_active() && *state.amwall_filter_ids.borrow() == previous;
+    mark_policy_pending(hwnd, state, retry);
     applied
 }
 
@@ -6422,6 +6577,10 @@ fn on_open_settings(hwnd: HWND) {
         }
     }
     state.app.settings.replace(updated.clone());
+    if updated.use_hashes != snapshot.use_hashes {
+        for check in state.pending_upgrades.borrow_mut().iter_mut() { check.cancelled = true; }
+    }
+    if !updated.enable_notifications { silence_upgrades(state); }
     if updated.highlight_connection != snapshot.highlight_connection
         || updated.color_connection != snapshot.color_connection
     {
@@ -6704,24 +6863,30 @@ fn review_apps(apps: &mut [crate::profile::App], complete_identities: bool) -> (
             // don't treat a missing file as drift.
             continue;
         };
-        let verdict = hash_drift_verdict(app.hash.as_deref(), &current);
-        if verdict == HashVerdict::Match {
-            // Do not retry signature checks for unchanged unsigned files on every timer tick.
-            if complete_identities {
-                changed |= super::hash_baseline::verify_missing_identity(app, super::trusted_update::inspect);
-            }
-            continue;
-        }
-        changed = true;
-        let identity = (app.is_enabled || app.explicit_block).then(||
-            super::trusted_update::inspect(&app.resolved_path(), &current)
-        ).flatten();
-        if super::hash_baseline::record(app, current, identity, verdict == HashVerdict::Drift) {
+        let enabled = app.is_enabled;
+        changed |= review_digest(app, current, complete_identities, None);
+        if enabled && !app.is_enabled {
             disabled.push(app.path.file_name().unwrap_or(app.path.as_os_str())
                 .to_string_lossy().into_owned());
         }
     }
     (changed, disabled)
+}
+
+fn review_digest(
+    app: &mut crate::profile::App, current: String, complete_identities: bool,
+    locked: Option<&std::fs::File>,
+) -> bool {
+    let verdict = hash_drift_verdict(app.hash.as_deref(), &current);
+    if verdict == HashVerdict::Match {
+        return complete_identities && super::hash_baseline::verify_missing_identity(app, super::trusted_update::inspect);
+    }
+    let identity = (app.is_enabled || app.explicit_block).then(|| match locked {
+        Some(file) => super::trusted_update::locked_identity(&app.resolved_path(), file),
+        None => super::trusted_update::inspect(&app.resolved_path(), &current),
+    }).flatten();
+    super::hash_baseline::record(app, current, identity, verdict == HashVerdict::Drift);
+    true
 }
 
 fn check_hash_drift(hwnd: HWND, state: &WndState, complete_identities: bool) {
@@ -6746,6 +6911,10 @@ fn publish_hash_review(hwnd: HWND, state: &WndState, changed: bool, disabled: Ve
     on_tab_change(hwnd);
     repaint_active_apps_listview(hwnd, state);
     reinstall_filters_if_active(hwnd, state);
+    show_revoked(state, &disabled);
+}
+
+fn show_revoked(state: &WndState, disabled: &[String]) {
     let message = if disabled.len() == 1 {
         t!("status.hash_drift_one", name = &disabled[0])
     } else {
@@ -6884,6 +7053,9 @@ fn on_reload_profile(hwnd: HWND) {
 /// then falls back to the button label).
 fn fill_toolbar_tooltip(hwnd: HWND, info: &mut NMTBGETINFOTIPW) {
     let text = match info.iItem as u16 {
+        IDM_TRAY_START if unsafe { state_ref(hwnd) }.is_some_and(startup::enabling) => {
+            t!("toolbar.cancel_enable")
+        }
         IDM_TRAY_START if unsafe { state_ref(hwnd) }.is_some_and(|s| s.protection.get().is_none()) => {
             t!("tray.check_protection")
         }
@@ -9149,7 +9321,7 @@ fn populate_apps_tab(state: &WndState) {
             lParam: LPARAM(row.source as isize),
             ..Default::default()
         };
-        let checked = family.map_or(app.is_enabled, |g| g.allowed == g.paths.len());
+        let checked = family.map_or_else(|| startup::checked(state, app), |g| g.allowed == g.paths.len());
         insert_checkbox_row(state, lv, &item, checked);
 
         let added = if app.timestamp > 0 {

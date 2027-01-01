@@ -7,9 +7,9 @@ use super::*;
 use windows::Win32::UI::Controls::{LVIS_FOCUSED, LVM_GETCOLUMNWIDTH, LVM_SCROLL};
 use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetScrollPos, GetWindowLongW, SB_HORZ};
 
-struct TestWindow(HWND);
+pub(super) struct TestWindow(pub(super) HWND);
 
-fn prompt_test_state() -> (WndState, crate::profile::App) {
+pub(super) fn prompt_test_state() -> (WndState, crate::profile::App) {
     use std::cell::RefCell;
     let item = crate::profile::App {
         path: r"C:\amwall-prompt-test.exe".into(),
@@ -50,20 +50,23 @@ fn startup_file_checks_match_the_serial_policy_and_order() {
         apps.push(app);
     }
     let mut serial = apps.clone();
-    let expected = review_apps(&mut serial, true);
+    let expected = review_apps(&mut serial, false);
     assert_eq!(expected.1, ["Cargo.toml", "Cargo.lock", "LICENSE", "build.rs", "package.py"]);
-    assert_eq!(startup::review_files(&mut apps), expected);
+    startup::review_for_test(&mut apps);
     assert_eq!(apps, serial);
     assert!(apps[3].explicit_block);
 }
 
 #[test]
 fn startup_allows_browsing_and_never_restores_an_expired_grant() {
-    use windows::Win32::UI::Controls::{LVN_ITEMCHANGING, NMLISTVIEW, SB_GETTEXTW};
+    use windows::Win32::UI::Controls::{LVN_ITEMCHANGING, NMLISTVIEW, SB_GETTEXTW, TB_ISBUTTONENABLED};
     use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
     use std::time::{Duration, Instant};
 
     let (state, mut item) = prompt_test_state();
+    // The worker will produce a real baseline. Its late result must not
+    // overwrite the expired entry, even if the file itself is unchanged.
+    item.path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     item.is_enabled = true;
     item.timer = crate::decisions::now() + 60;
     state.app.profile.borrow_mut().apps[0] = item;
@@ -82,24 +85,40 @@ fn startup_allows_browsing_and_never_restores_an_expired_grant() {
     startup::begin(hwnd, &state, false);
     on_tab_change(hwnd);
     assert!(checking());
-    assert!(!unsafe { IsWindowEnabled(bar) }.as_bool());
+    assert!(unsafe { IsWindowEnabled(bar) }.as_bool());
     assert!(unsafe { IsWindowEnabled(list) }.as_bool());
     assert!(unsafe { IsWindowEnabled(state.search.get()) }.as_bool());
-    assert!(startup::read_only_command(IDM_FIND));
-    for id in [IDM_TRAY_START, IDM_SETTINGS, IDM_RELOAD_PROFILE, IDM_ALLOW, IDM_DELETE] {
-        assert!(!startup::read_only_command(id));
+    let enabled = |id: u16| unsafe { SendMessageW(bar, TB_ISBUTTONENABLED, WPARAM(id as usize), LPARAM(0)) }.0 != 0;
+    assert!(startup::available(IDM_FIND));
+    for id in [IDM_TRAY_START, IDM_TRAY_ENABLENOTIFICATIONS_CHK, IDM_REFRESH] {
+        assert!(startup::available(id) && enabled(id));
     }
-    let notify = |new_state| {
+    for id in [IDM_ADD_FILE, IDM_OPENRULESEDITOR, IDM_SETTINGS] {
+        assert!(!enabled(id));
+    }
+    for id in [IDM_SETTINGS, IDM_RELOAD_PROFILE, IDM_ALLOW, IDM_DELETE] {
+        assert!(!startup::available(id));
+    }
+    let notify = |id: i32, new_state| {
         let mut change = NMLISTVIEW::default();
         change.hdr.code = LVN_ITEMCHANGING;
         change.hdr.hwndFrom = list;
-        change.hdr.idFrom = IDC_APPS_PROFILE as usize;
+        change.hdr.idFrom = id as usize;
         change.uOldState = 2 << 12;
         change.uNewState = new_state;
         unsafe { wnd_proc(hwnd, WM_NOTIFY, WPARAM(0), LPARAM(&change as *const _ as isize)) }.0
     };
-    assert_eq!(notify(1 << 12), 1);
-    assert_eq!(notify((2 << 12) | LVIS_FOCUSED.0), 0);
+    for id in [IDC_APPS_PROFILE, IDC_APPS_SERVICE, IDC_APPS_UWP] {
+        assert_eq!(notify(id, 1 << 12), 0);
+    }
+    assert_eq!(notify(IDC_RULES_CUSTOM, 1 << 12), 1);
+    assert_eq!(notify(IDC_RULES_CUSTOM, (2 << 12) | LVIS_FOCUSED.0), 0);
+    state.protection.set(Some(false));
+    assert!(startup::toggle_enable(hwnd, &state));
+    assert_eq!(startup::status(&state), Some("status.startup_enable"));
+    assert!(!toolbar::is_checked(bar, IDM_TRAY_START));
+    assert!(startup::toggle_enable(hwnd, &state));
+    assert!(!startup::enabling(&state));
 
     // Simulate the expiry timer without saving anything or opening WFP.
     assert_eq!(crate::decisions::revoke_timers(&mut state.app.profile.borrow_mut().apps, i64::MAX), 1);
@@ -111,13 +130,96 @@ fn startup_allows_browsing_and_never_restores_an_expired_grant() {
     }
     assert!(!checking());
     assert!(unsafe { IsWindowEnabled(bar) }.as_bool());
+    assert!(enabled(IDM_ADD_FILE) && enabled(IDM_SETTINGS));
     assert!(!state.app.profile.borrow().apps[0].is_enabled);
+    assert!(state.app.profile.borrow().apps[0].hash.is_none());
     state.app.settings.borrow_mut().use_hashes = false;
     startup::begin(hwnd, &state, false);
     assert!(state.startup.borrow().is_none());
     unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0); }
     drop(window);
     unsafe { let _ = DeleteObject(state.font.get()); }
+}
+
+#[test]
+fn startup_switches_and_checkbox_changes_work_without_waiting_for_other_apps() {
+    use std::time::{Duration, Instant};
+    let (state, initial) = prompt_test_state();
+    let root = std::env::temp_dir().join(format!("askwall-startup-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let profile = root.join("profile.xml");
+    let settings = root.join("settings.txt");
+    state.app.profile_path.replace(profile.clone());
+    state.app.settings_path.replace(settings.clone());
+    state.protection.set(Some(false));
+    let permit = root.join("allowed.exe");
+    let target = root.join("choice.exe");
+    let missing = root.join("removed.exe");
+    std::fs::write(&permit, b"existing application").unwrap();
+    std::fs::write(&target, b"new application").unwrap();
+    state.app.profile.borrow_mut().apps = vec![
+        crate::profile::App { path: permit.clone(), is_enabled: true, ..initial.clone() },
+        crate::profile::App { path: target.clone(), explicit_block: true, ..initial.clone() },
+        crate::profile::App { path: missing.clone(), explicit_block: true, ..initial },
+    ];
+    let window = TestWindow::new();
+    let hwnd = window.0;
+    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, &state as *const _ as isize); }
+    create_controls(hwnd, &state).unwrap();
+    let finish = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while state.startup.borrow().is_some() || state.background_review.borrow().is_some() {
+            assert!(Instant::now() < deadline);
+            startup::poll(hwnd, &state);
+            startup::collect_background(&state);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let toggle = |source: isize, enabled| {
+        let list = state.listviews[0].get();
+        let row = (0..3).find(|&i| listview_item_param(list, i) == Some(source)).unwrap();
+        on_listview_checkbox_toggle(hwnd, IDC_APPS_PROFILE, row, enabled);
+    };
+    startup::begin(hwnd, &state, false);
+    let notifications = state.app.settings.borrow().enable_notifications;
+    on_command(hwnd, IDM_TRAY_ENABLENOTIFICATIONS_CHK as u32, 0);
+    assert_eq!(toolbar::is_checked(state.toolbar.get(), IDM_TRAY_ENABLENOTIFICATIONS_CHK), !notifications);
+    assert_eq!(super::super::settings::Settings::try_load(&settings).unwrap().enable_notifications, !notifications);
+    toggle(1, true);
+    assert_eq!(startup::status(&state), Some("status.startup_changes"));
+    assert!(!state.app.profile.borrow().apps[1].is_enabled);
+    assert!(startup::checked(&state, &state.app.profile.borrow().apps[1]));
+    toggle(1, false);
+    assert!(!startup::checked(&state, &state.app.profile.borrow().apps[1]));
+    toggle(1, true);
+    toggle(0, false);
+    assert!(crate::profile::load_user(&profile).unwrap().apps[0].explicit_block);
+    finish();
+    let saved = crate::profile::load_user(&profile).unwrap();
+    assert!(saved.apps[0].explicit_block && !saved.apps[0].is_enabled);
+    assert!(saved.apps[1].is_enabled && !saved.apps[1].explicit_block);
+    assert_eq!(saved.apps[1].hash, crate::hash::sha256_file(&target));
+
+    // A failed new grant cannot undo an independent block.
+    startup::begin(hwnd, &state, false);
+    toggle(2, true);
+    toggle(1, false);
+    finish();
+    let saved = crate::profile::load_user(&profile).unwrap();
+    assert!(saved.apps.iter().all(|app| !app.is_enabled && app.explicit_block));
+    std::fs::write(&permit, b"updated after the decision").unwrap();
+    startup::begin(hwnd, &state, false);
+    assert!(state.startup.borrow().is_none(), "blocked files must not lock the UI");
+    assert!(state.background_review.borrow().is_some());
+    crate::decisions::choose(&mut state.app.profile.borrow_mut().apps[0], true);
+    finish();
+    let profile = state.app.profile.borrow();
+    assert!(profile.apps[0].is_enabled && profile.apps[0].hash.is_none());
+    drop(profile);
+    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0); }
+    drop(window);
+    unsafe { let _ = DeleteObject(state.font.get()); }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 fn prompt_token(app: &crate::profile::App, id: u64) -> WPARAM {
@@ -307,11 +409,42 @@ fn notification_exclusions_do_not_hide_apps_or_discard_a_later_eligible_drop() {
     assert_eq!(state.app.profile.borrow().apps.len(), 3);
 }
 
+fn auto_catalog_drops(
+    hwnd: HWND, state: &WndState, events: &[crate::wfp::events::NetEvent],
+) -> Vec<(std::path::PathBuf, String)> {
+    catalog_drops(hwnd, state, events).0
+}
+
+fn finish_upgrade(state: &WndState) -> Vec<(std::path::PathBuf, String)> {
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut prompts = Vec::new();
+    while !state.pending_upgrades.borrow().is_empty() {
+        assert!(std::time::Instant::now() < limit, "upgrade worker did not finish");
+        prompts.extend(auto_catalog_drops(HWND::default(), state, &[]));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    prompts
+}
+
+fn upgrade_event(new: &std::path::Path, port: u16) -> crate::wfp::events::NetEvent {
+    use crate::wfp::events::NetEvent;
+    use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
+    let path = new.to_str().unwrap();
+    let drive = wide(&path[..2]);
+    let mut dev = [0u16; 1024];
+    assert!(unsafe { QueryDosDeviceW(PCWSTR(drive.as_ptr()), Some(&mut dev)) } > 0);
+    let volume = String::from_utf16(&dev[..dev.iter().position(|&v| v == 0).unwrap()]).unwrap();
+    let mut event = log_test_event(4);
+    let NetEvent::Drop(ref mut details) = event else { unreachable!() };
+    details.app_path = Some(format!("{volume}{}", &path[2..]));
+    details.remote_addr = Some("192.0.2.1".parse().unwrap());
+    details.remote_port = Some(port);
+    event
+}
+
 #[test]
 #[ignore = "Requires a signed local EXE in a version directory supplied in ASKWALL_SAMPLE_EXE"]
 fn discover_verified_upgrade_reuses_one_row_and_preserves_decisions() {
-    use crate::wfp::events::NetEvent;
-    use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
     let new = std::path::PathBuf::from(std::env::var_os("ASKWALL_SAMPLE_EXE").unwrap());
     let build = new.parent().unwrap();
     let directory = build.file_name().unwrap().to_str().unwrap();
@@ -322,14 +455,7 @@ fn discover_verified_upgrade_reuses_one_row_and_preserves_decisions() {
     assert!(crate::package_identity::definitely_missing(&old));
     let hash = crate::hash::sha256_file(&new).unwrap();
     let current = crate::gui::trusted_update::inspect(&new, &hash).unwrap();
-    let path = new.to_str().unwrap();
-    let drive = wide(&path[..2]);
-    let mut dev = [0u16; 1024];
-    assert!(unsafe { QueryDosDeviceW(PCWSTR(drive.as_ptr()), Some(&mut dev)) } > 0);
-    let volume = String::from_utf16(&dev[..dev.iter().position(|&v| v == 0).unwrap()]).unwrap();
-    let mut event = log_test_event(4);
-    let NetEvent::Drop(ref mut details) = event else { unreachable!() };
-    details.app_path = Some(format!("{volume}{}", &path[2..]));
+    let event = upgrade_event(&new, 443);
     let (state, mut previous) = prompt_test_state();
     state.protection.set(Some(false));
     {
@@ -362,6 +488,7 @@ fn discover_verified_upgrade_reuses_one_row_and_preserves_decisions() {
         state.app.profile.borrow_mut().apps[0] = previous.clone();
         let prompts = auto_catalog_drops(HWND::default(), &state, std::slice::from_ref(&event));
         assert!(prompts.is_empty());
+        assert!(finish_upgrade(&state).is_empty());
         let expected = crate::profile::App {
             path: new.clone(), hash: Some(hash.clone()), update_identity: Some(current.clone()),
             ..previous.clone()
@@ -373,6 +500,131 @@ fn discover_verified_upgrade_reuses_one_row_and_preserves_decisions() {
     std::fs::remove_file(crate::storage::backup_path(&profile)).unwrap();
     std::fs::remove_file(profile).unwrap();
     std::fs::remove_dir(folder).unwrap();
+}
+
+#[test]
+#[ignore = "Requires a signed local EXE supplied in ASKWALL_SAMPLE_EXE"]
+fn verified_upgrade_handles_coexistence_and_late_results() {
+    use std::{fs, time::Instant};
+    let sample = std::path::PathBuf::from(std::env::var_os("ASKWALL_SAMPLE_EXE").unwrap());
+    let folder = std::env::current_exe().unwrap().parent().unwrap()
+        .join(format!("AskWallUpgrade-{}", std::process::id()));
+    fs::create_dir(&folder).unwrap();
+    let old = folder.join("app-1.0").join("client.exe");
+    let new = folder.join("app-2.0").join("client.exe");
+    let other = folder.join("app-3.0").join("client.exe");
+    fs::create_dir(old.parent().unwrap()).unwrap();
+    fs::create_dir(new.parent().unwrap()).unwrap();
+    fs::copy(&sample, &new).unwrap();
+    let hash = crate::hash::sha256_file(&new).unwrap();
+    let mut identity = super::super::trusted_update::inspect(&new, &hash).unwrap();
+    identity.version -= 1;
+    let (state, mut previous) = prompt_test_state();
+    state.protection.set(Some(false));
+    state.app.settings.borrow_mut().notification_fullscreen_silent = false;
+    state.app.profile_path.replace(folder.join("profile.xml"));
+    previous.path = old.clone();
+    previous.is_enabled = true;
+    previous.timer = crate::decisions::now() + 3600;
+    previous.hash = Some("a".repeat(64));
+    previous.update_identity = Some(identity);
+    let run = |path: &std::path::Path, port| {
+        auto_catalog_drops(HWND::default(), &state, &[upgrade_event(path, port)])
+    };
+    let start = || {
+        state.app.profile.borrow_mut().apps = vec![previous.clone()];
+        assert!(run(&new, 443).is_empty());
+        assert_eq!(state.pending_upgrades.borrow().len(), 1);
+        assert_eq!(state.app.profile.borrow().apps, [previous.clone()]);
+    };
+
+    // A duplicate does not extend the grace period. Other programs are
+    // handled immediately. The empty timer batch can finish the replacement.
+    fs::write(&old, b"previous").unwrap();
+    start();
+    let deadline = state.pending_upgrades.borrow()[0].deadline;
+    assert_eq!(queue_upgrade(&state, &state.app.profile.borrow(), &new, None), Some(old.clone()));
+    assert_eq!(state.pending_upgrades.borrow().len(), 1);
+    assert!(run(&new, 80).is_empty());
+    assert_eq!(state.pending_upgrades.borrow()[0].deadline, deadline);
+    assert_eq!(run(&new.with_file_name("helper.exe"), 80).len(), 1);
+    fs::remove_file(&old).unwrap();
+    assert!(finish_upgrade(&state).is_empty());
+    let saved = crate::profile::load_user(&state.app.profile_path.borrow()).unwrap();
+    assert_eq!(saved.apps.len(), 2);
+    assert_eq!(saved.apps[0].path, new);
+    assert_eq!(saved.apps[0].timer, previous.timer);
+    assert!(saved.apps[0].is_enabled && !saved.apps[1].is_enabled);
+
+    // If both versions stay installed, prompt once for the first eligible
+    // destination. A new arrival in another batch must also prevent migration.
+    fs::write(&old, b"previous").unwrap();
+    start();
+    assert!(run(&new, 80).is_empty());
+    state.pending_upgrades.borrow_mut()[0].deadline = Instant::now();
+    assert_eq!(finish_upgrade(&state), [(new.clone(), "-> 192.0.2.1:443".into())]);
+    assert_eq!(state.app.profile.borrow().apps[0], previous);
+    start();
+    assert_eq!(run(&other, 80).len(), 2);
+    assert!(state.pending_upgrades.borrow().is_empty());
+    assert!(state.app.profile.borrow().apps[1..].iter().all(|a| !a.is_enabled));
+    start();
+    silence_upgrades(&state);
+    state.pending_upgrades.borrow_mut()[0].deadline = Instant::now();
+    assert!(finish_upgrade(&state).is_empty());
+    assert_eq!(state.app.profile.borrow().apps.len(), 2);
+    fs::remove_file(&old).unwrap();
+
+    // The file may already be verified. Nothing from the old snapshot may
+    // override an edit, expiry, profile reload or a failed profile write.
+    start();
+    crate::decisions::choose(&mut state.app.profile.borrow_mut().apps[0], false);
+    assert_eq!(finish_upgrade(&state).len(), 1);
+    assert!(state.app.profile.borrow().apps[0].explicit_block);
+    assert!(!state.app.profile.borrow().apps[1].is_enabled);
+    start();
+    state.app.profile.borrow_mut().apps[0].timer = crate::decisions::now() - 1;
+    assert_eq!(finish_upgrade(&state).len(), 1);
+    assert!(!state.app.profile.borrow().apps[1].is_enabled);
+    start();
+    cancel_all_prompts(&state);
+    assert!(finish_upgrade(&state).is_empty());
+    assert_eq!(state.app.profile.borrow().apps, [previous.clone()]);
+
+    // Failed filter updates must leave expiry targeting the previous path,
+    // including after loading the saved profile again.
+    let replacement = || super::super::trusted_update::replacement(&previous, &new, true).unwrap();
+    state.policy_pending.set(true);
+    let pending = crate::profile::App { path: sample.clone(), ..previous.clone() };
+    state.app.profile.borrow_mut().apps.push(pending);
+    state.unverified.borrow_mut().insert(sample.clone());
+    assert!(!commit_upgrades(&state, vec![(0, replacement())], || panic!("premature rebuild")));
+    state.app.profile.borrow_mut().apps.pop();
+    state.unverified.borrow_mut().clear();
+    // A restored temporary permission may have been unreadable solely
+    // because its old version vanished while AskWall was closed.
+    state.unverified.borrow_mut().insert(old.clone());
+    let called = std::cell::Cell::new(false);
+    assert!(!commit_upgrades(&state, vec![(0, replacement())], || {
+        called.set(true);
+        assert_eq!(state.app.profile.borrow().apps[0].path, new);
+        assert!(fs::OpenOptions::new().write(true).open(&new).is_err());
+        false
+    }));
+    assert!(called.get());
+    state.policy_pending.set(false);
+    state.unverified.borrow_mut().clear();
+    assert_eq!(state.app.profile.borrow().apps, [previous.clone()]);
+    let mut saved = crate::profile::load_user(&state.app.profile_path.borrow()).unwrap();
+    assert_eq!(saved.apps, [previous.clone()]);
+    let expired = take_expired(&mut saved.apps, previous.timer);
+    assert!(expired[0].explicit_block && expired[0].path == old);
+    start();
+    state.app.profile_path.replace(folder.join("not-a-directory").join("profile.xml"));
+    fs::write(folder.join("not-a-directory"), b"x").unwrap();
+    assert!(finish_upgrade(&state).is_empty());
+    assert_eq!(state.app.profile.borrow().apps, [previous]);
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
@@ -732,7 +984,7 @@ fn event_bursts_yield_without_losing_the_remaining_events() {
     assert!(receive_event_batch(&rx).is_empty());
 }
 impl TestWindow {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         unsafe {
             InitCommonControlsEx(&INITCOMMONCONTROLSEX {
                 dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,

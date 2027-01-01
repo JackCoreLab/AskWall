@@ -95,8 +95,12 @@ pub(crate) fn definitely_missing(path: &Path) -> bool {
         && drive_path(path).is_some_and(|root| Path::new(root).is_dir())
 }
 
+pub(crate) fn present_file(path: &Path) -> bool {
+    local_file(path) == Some(State::File)
+}
+
 pub(crate) fn replaced_file(old: &Path, new: &Path) -> bool {
-    local_file(new) == Some(State::File) && local_file(old) == Some(State::Missing)
+    present_file(new) && local_file(old) == Some(State::Missing)
 }
 
 pub(crate) fn file_id(file: &File) -> Option<FILE_ID_INFO> {
@@ -133,10 +137,7 @@ pub fn same_application(a: &Path, b: &Path) -> bool {
     if a.as_os_str() == b.as_os_str() {
         return true;
     }
-    if !folded_eq(a, b)
-        || local_file(a) != Some(State::File)
-        || local_file(b) != Some(State::File)
-    {
+    if !folded_eq(a, b) || !present_file(a) || !present_file(b) {
         return false;
     }
     let (Some(parent_a), Some(parent_b)) = (a.parent(), b.parent()) else {
@@ -309,6 +310,12 @@ fn verified_install(root: &Path, old: &Package<'_>, new: &Package<'_>) -> Option
     same_application(&installation.join(new.exe), &observed).then_some(())
 }
 
+fn same_component(a: &Package<'_>, b: &Package<'_>) -> bool {
+    a.name.eq_ignore_ascii_case(b.name)
+        && a.publisher.eq_ignore_ascii_case(b.publisher)
+        && folded_eq(a.exe, b.exe)
+}
+
 fn candidate(apps: &[App], root: &Path, new: &Package<'_>) -> Option<usize> {
     let mut found = None;
     for (index, app) in apps.iter().enumerate() {
@@ -316,10 +323,7 @@ fn candidate(apps: &[App], root: &Path, new: &Package<'_>) -> Option<usize> {
         let Some(old) = package(root, &path) else {
             continue;
         };
-        if !old.name.eq_ignore_ascii_case(new.name)
-            || !old.publisher.eq_ignore_ascii_case(new.publisher)
-            || !folded_eq(old.exe, new.exe)
-        {
+        if !same_component(&old, new) {
             continue;
         }
         // Treat case-only changes, profile aliases and multiple candidates
@@ -341,18 +345,34 @@ fn candidate(apps: &[App], root: &Path, new: &Package<'_>) -> Option<usize> {
     found
 }
 
+fn package_root(paths: &[&Path]) -> Option<PathBuf> {
+    for path in paths {
+        if !path.components().any(|c| c.as_os_str().eq_ignore_ascii_case("WindowsApps")) {
+            return None;
+        }
+        drive_path(path)?;
+    }
+    Some(crate::paths::known_folder(&FOLDERID_ProgramFiles)?.join("WindowsApps"))
+}
+
+/// Path prefilter only. The old file may still exist and registration is unchecked.
+pub(crate) fn package_candidate(apps: &[App], new_path: &Path) -> Option<usize> {
+    let root = package_root(&[new_path])?;
+    candidate(apps, &root, &package(&root, new_path)?)
+}
+
+/// Detect competing paths in either version order. Never use this to grant access.
+pub(crate) fn same_package_component(a: &Path, b: &Path) -> bool {
+    let Some(root) = package_root(&[a, b]) else { return false };
+    let (Some(a), Some(b)) = (package(&root, a), package(&root, b)) else { return false };
+    same_component(&a, &b)
+}
+
 /// Find an unambiguous, removed predecessor under the OS Program Files root.
 /// Never infer identity from a filename, publisher display name or versioned
 /// folder alone. Other installation layouts need explicit user review.
 pub fn previous_version(apps: &[App], new_path: &Path) -> Option<usize> {
-    if !new_path
-        .components()
-        .any(|c| c.as_os_str().eq_ignore_ascii_case("WindowsApps"))
-    {
-        return None;
-    }
-    drive_path(new_path)?;
-    let root = crate::paths::known_folder(&FOLDERID_ProgramFiles)?.join("WindowsApps");
+    let root = package_root(&[new_path])?;
     let new = package(&root, new_path)?;
     let index = candidate(apps, &root, &new)?;
     let old_path = &apps[index].path;
@@ -394,6 +414,46 @@ mod tests {
         let path = app(NEW).path;
         let root = Path::new(ROOT);
         candidate(apps, root, &package(root, &path).unwrap())
+    }
+
+    #[test]
+    fn package_prefilters_reject_non_store_and_non_local_paths() {
+        let old = app(OLD);
+        for path in [
+            Path::new(r"C:\Apps").join(NEW),
+            Path::new(r"C:\Program Files\WindowsAppsFake").join(NEW),
+            Path::new(r"\\host\share\WindowsApps").join(NEW),
+            Path::new(r"WindowsApps").join(NEW),
+        ] {
+            assert_eq!(package_candidate(std::slice::from_ref(&old), &path), None);
+            assert!(!same_package_component(&old.path, &path));
+            assert!(!same_package_component(&path, &old.path));
+        }
+        assert!(!present_file(Path::new(r"\\host\share\client.exe")));
+        assert!(!present_file(Path::new(r"relative\client.exe")));
+    }
+
+    #[test]
+    fn package_conflicts_include_aliases_in_either_order_without_authorizing_them() {
+        let root = Path::new(ROOT);
+        let previous = app(OLD);
+        let old = package(root, &previous.path).unwrap();
+        for name in [NEW.to_owned(), NEW.to_ascii_lowercase(), NEW.replace("x64__", "arm64_en_")] {
+            let path = root.join(name);
+            let other = package(root, &path).unwrap();
+            assert!(same_component(&old, &other) && same_component(&other, &old));
+            assert_eq!(candidate(std::slice::from_ref(&previous), root, &other),
+                (path == root.join(NEW)).then_some(0));
+        }
+        for name in [
+            NEW.replace("AskWall.Test", "AskWall.Other"),
+            NEW.replace("8wekyb3d8bbwe", "8wekyb3d8bbwf"),
+            NEW.replace("bin", "other"),
+            NEW.replace("client", "helper"),
+        ] {
+            let path = root.join(name);
+            assert!(!same_component(&old, &package(root, &path).unwrap()));
+        }
     }
 
     #[test]

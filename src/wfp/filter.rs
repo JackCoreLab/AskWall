@@ -32,6 +32,10 @@ pub struct Filter {
 }
 
 impl Filter {
+    pub(crate) fn from_installed(filter: &FWPM_FILTER0) -> Self {
+        Self { key: filter.filterKey, runtime_id: filter.filterId }
+    }
+
     pub fn key(&self) -> GUID {
         self.key
     }

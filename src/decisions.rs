@@ -37,7 +37,9 @@ pub fn follow_update(app: &mut App, path: std::path::PathBuf, hash: Option<Strin
     if is_expired(app, now()) {
         choose(app, false);
     }
-    if app.is_enabled && pin && (hash.is_none() || app.hash != hash) {
+    if app.is_enabled && pin && !matches!((&app.hash, &hash),
+        (Some(saved), Some(current)) if saved.eq_ignore_ascii_case(current))
+    {
         app.is_enabled = false;
         app.prompt_shown = false;
         app.review_change = true;
@@ -134,9 +136,9 @@ mod tests {
         follow_update(&mut app, "new.exe".into(), None, true);
         assert!(app.explicit_block && !app.is_enabled);
         choose(&mut app, true);
-        app.hash = Some("one".into());
+        app.hash = Some("A".repeat(64));
         app.update_identity = Some(profile::UpdateIdentity { key: "b".repeat(64), version: 7 });
-        follow_update(&mut app, "v2.exe".into(), Some("one".into()), true);
+        follow_update(&mut app, "v2.exe".into(), Some("a".repeat(64)), true);
         assert!(app.is_enabled && app.update_identity.is_none() && !app.review_change);
         follow_update(&mut app, "v3.exe".into(), Some("two".into()), true);
         assert!(!app.is_enabled && !app.explicit_block && app.review_change);
