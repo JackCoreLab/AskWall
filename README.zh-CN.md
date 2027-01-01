@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/JackCoreLab/AskWall/releases/download/V1.0.0/AskWall_V1.0.0.zip"><strong>下载便携版 ZIP</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/JackCoreLab/AskWall/releases/download/V1.0.0/AskWall_V1.0.0.exe">单文件 EXE</a> &nbsp;·&nbsp;
+  <a href="https://github.com/JackCoreLab/AskWall/releases/download/V1.0.0/AskWall.exe">单文件 EXE</a> &nbsp;·&nbsp;
   <a href="https://github.com/JackCoreLab/AskWall/releases/tag/V1.0.0">V1.0.0 发布说明</a> &nbsp;·&nbsp;
   <a href="docs/guide.zh-CN.md">使用手册</a>
 </p>
@@ -29,6 +29,8 @@
 1. **选择版本。** 单文件 EXE 将设置保存在 `%APPDATA%\AskWall`。使用便携版时，请将整个 ZIP 解压到可写文件夹，保留 `AskWall.exe` 旁的 `AskWall.ini`。更新便携版时，请保留原有设置和规则。
 2. **以管理员身份启动 AskWall。** 首次使用时，保护默认关闭，联网提醒默认开启。检查规则后再开启保护。
 3. **打开需要联网的应用。** 新应用的连接首次被拦截且符合提醒条件时，查看发布者、程序路径和远端地址，选择「允许联网」或「阻止联网」。如果应用已经提示连接失败，允许后可在该应用中重试连接。
+
+单文件版和便携版的程序名都是 `AskWall.exe`。在「帮助 → 关于」查看版本号。如果之前的单文件程序名带版本号，请[更新快捷方式和登录启动设置](docs/guide.zh-CN.md#启动与保护)。
 
 > [!IMPORTANT]
 > 开启保护会改变 Windows 的联网过滤策略，可能中断远程连接。如果你正在远程操作这台电脑，请先确保还有其他方式可以访问它。

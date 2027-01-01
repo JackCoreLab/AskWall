@@ -8,6 +8,10 @@ The standalone EXE uses the current user's application data folder. For portable
 
 Run AskWall as administrator to manage protection and receive connection requests. If you're working remotely, make sure you have another way to access the PC before enabling protection.
 
+Both editions use `AskWall.exe`. Open **Help → About** to check the version or select **GitHub** to visit the project.
+
+If your old standalone executable had a version in its name, exit AskWall completely and update any shortcuts to point to the new file. If **Start at sign-in** was enabled, run the new file, turn that option off in **Settings → General** and save. Turn it back on and save again to register the new path.
+
 ## Decisions and protection
 
 The dot in the AskWall icon represents an app inside a network boundary. The window and tray icons are orange when protection is on and gray when it is off. Check the toolbar label or tray tooltip if Windows cannot verify the protection state.

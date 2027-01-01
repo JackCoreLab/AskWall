@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["package"]["version"]
 NAME = f"AskWall_V{VERSION}"
 OUT = ROOT / "发布"
-ARTIFACTS = tuple(f"{NAME}.{ext}" for ext in ("exe", "zip", "tar.gz", "sha256"))
+ARTIFACTS = ("AskWall.exe", f"{NAME}.zip", f"{NAME}.tar.gz", f"{NAME}.sha256")
 RELEASE_FILE = re.compile(r"AskWall_V[0-9]+\.[0-9]+\.[0-9]+\.(?:exe|zip|tar\.gz|sha256)")
 NOTICES = ["LICENSE", "NOTICE", "assets/icons/README.md"]
 GUIDES = {"README.md": "docs/guide.md", "README.zh-CN.md": "docs/guide.zh-CN.md"}
@@ -70,7 +70,7 @@ def prepare(stage):
     portable = {f"AskWall/{n}": files[f"AskWall/{n}"] for n in NOTICES}
     # The portable ZIP carries the offline guides without the GitHub image gallery.
     portable.update({f"AskWall/{name}": files[f"AskWall/{guide}"] for name, guide in GUIDES.items()})
-    portable.update({"AskWall/AskWall.exe": binary, "AskWall/AskWall.ini": b""})
+    portable.update({f"AskWall/{exe.name}": binary, "AskWall/AskWall.ini": b""})
 
     exe.write_bytes(binary)
     with ZipFile(portable_zip, "x", compression=ZIP_DEFLATED, compresslevel=9) as archive:
@@ -113,21 +113,22 @@ def publish(stage):
             obsolete.append(path)
 
     # A running Windows executable can block replacement. Publish the manifest last.
-    installed = []
+    changed = []
     try:
+        for path in obsolete:
+            path.replace(previous / path.name)
+            changed.append(path.name)
         for name in ARTIFACTS:
             (stage / name).replace(OUT / name)
-            installed.append(name)
+            changed.append(name)
     except OSError:
-        for name in reversed(installed):
+        for name in reversed(changed):
             saved = previous / name
             if saved.exists():
                 saved.replace(OUT / name)
             else:
                 (OUT / name).unlink()
         raise
-    for path in obsolete:
-        path.unlink()
 
 
 def main():

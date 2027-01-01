@@ -4,12 +4,18 @@ version = "1.0.0"
 edition = "2024"
 description = "AskWall — per-app network permissions for Windows, based on amwall and simplewall"
 license = "GPL-3.0-or-later"
+repository = "https://github.com/JackCoreLab/AskWall"
 readme = "README.md"
 authors = ["amwall contributors"]
 rust-version = "1.85"
 
 [lib]
 name = "askwall"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
 
 [dependencies]
 quick-xml = "0.36"

@@ -62,6 +62,17 @@ fn reserve_test_prompt(state: &WndState, app: &crate::profile::App, id: u64) {
 }
 
 #[test]
+fn main_window_title_shows_only_the_app_name_after_a_policy_retry() {
+    let (state, _) = prompt_test_state();
+    let window = TestWindow::new();
+    state.status.set(create_status_bar(window.0).unwrap());
+    mark_policy_pending(window.0, &state, true);
+    assert!(search_edit_text(window.0).starts_with("AskWall · "));
+    mark_policy_pending(window.0, &state, false);
+    assert_eq!(search_edit_text(window.0), "AskWall");
+}
+
+#[test]
 fn failed_write_reverts_app_edits_and_preserves_the_pending_prompt() {
     let (state, app) = prompt_test_state();
     // An existing directory cannot be read or replaced as a profile file.

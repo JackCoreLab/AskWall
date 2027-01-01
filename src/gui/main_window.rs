@@ -105,6 +105,7 @@ mod ui_regression_tests;
 use super::settings::ThemeMode;
 
 const CLASS_NAME: PCWSTR = w!("AskWallMainWindow");
+const MAIN_WINDOW_TITLE: PCWSTR = w!("AskWall");
 
 /// Sort state for the Apps Profile listview. Click a column
 /// header → toggle sort direction (or switch column). Drives
@@ -626,8 +627,6 @@ pub fn create(app: Box<App>, force_show: bool) -> Result<HWND, String> {
             return Err("RegisterClassExW failed".into());
         }
 
-        let title = wide(&format_window_title(&app.profile_path.borrow()));
-
         // Pull `start_minimized` before consuming `app` so we can
         // skip the SW_SHOW below and let the tray icon be the
         // sole entry point on first paint.
@@ -645,7 +644,7 @@ pub fn create(app: Box<App>, force_show: bool) -> Result<HWND, String> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS_NAME,
-            PCWSTR(title.as_ptr()),
+            MAIN_WINDOW_TITLE,
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -5968,6 +5967,8 @@ fn apply_current_policy(hwnd: HWND, state: &WndState, engine: &crate::wfp::WfpEn
 }
 
 fn mark_policy_pending(hwnd: HWND, state: &WndState, pending: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::SetWindowTextW;
+
     let changed = state.policy_pending.replace(pending) != pending;
     unsafe {
         let _ = KillTimer(hwnd, TIMER_POLICY_RETRY);
@@ -5980,10 +5981,12 @@ fn mark_policy_pending(hwnd: HWND, state: &WndState, pending: bool) {
         set_status_text(state.status.get(), 0, &text);
         let title = wide(&format!("AskWall · {text}"));
         unsafe {
-            let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(hwnd, PCWSTR(title.as_ptr()));
+            let _ = SetWindowTextW(hwnd, PCWSTR(title.as_ptr()));
         }
     } else if changed {
-        set_window_title(hwnd, &state.app.profile_path.borrow());
+        unsafe {
+            let _ = SetWindowTextW(hwnd, MAIN_WINDOW_TITLE);
+        }
     }
 }
 
@@ -6711,8 +6714,6 @@ fn refresh_profile_views(hwnd: HWND, state: &WndState) {
     populate_internal_rules(state, IDC_RULES_SYSTEM);
     populate_internal_rules(state, IDC_RULES_BLOCKLIST);
     on_tab_change(hwnd);
-    let path = state.app.profile_path.borrow().clone();
-    set_window_title(hwnd, &path);
 }
 
 /// Import a validated, independent snapshot. The active path never changes.
@@ -7828,35 +7829,58 @@ fn on_emergency_reset(hwnd: HWND) {
     }
 }
 
+fn about_heading() -> String {
+    format!("{} V{}", t!("dialog.about_app"), env!("CARGO_PKG_VERSION"))
+}
+
 const ABOUT_CONTENT: &str = concat!(
-    "AskWall V", env!("CARGO_PKG_VERSION"), "\n\n",
+    "<a href=\"", env!("CARGO_PKG_REPOSITORY"), "\">GitHub</a>\n\n",
     "A Rust port of simplewall, a Windows Filtering Platform (WFP) firewall.\n\n",
     "Copyright \u{00A9} 2026 amwall contributors.\n",
     "Licensed under the GNU General Public License v3.0 or later.\n\n",
     "Original simplewall \u{00A9} 2016\u{2013}2026 Henry++.",
 );
 
+unsafe extern "system" fn about_callback(
+    hwnd: HWND,
+    msg: windows::Win32::UI::Controls::TASKDIALOG_NOTIFICATIONS,
+    _: WPARAM,
+    _: LPARAM,
+    parent: isize,
+) -> windows::core::HRESULT {
+    use windows::Win32::UI::Controls::{TDN_CREATED, TDN_HYPERLINK_CLICKED};
+
+    match msg {
+        TDN_CREATED => super::window_state::center_popup(hwnd, HWND(parent)),
+        TDN_HYPERLINK_CLICKED => {
+            // This dialog has one link. Open only the project's fixed URL.
+            shell_open_url(hwnd, PCWSTR(wide(env!("CARGO_PKG_REPOSITORY")).as_ptr()));
+        }
+        _ => {}
+    }
+    windows::core::HRESULT(0)
+}
+
 fn on_about(hwnd: HWND) {
     use windows::Win32::UI::Controls::{
-        TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TASKDIALOGCONFIG_1, TDCBF_OK_BUTTON, TaskDialogIndirect,
+        TASKDIALOGCONFIG, TDCBF_OK_BUTTON, TDF_ENABLE_HYPERLINKS, TDF_POSITION_RELATIVE_TO_WINDOW,
+        TaskDialogIndirect,
     };
 
     let title = wide(&t!("dialog.about_title"));
-    let main_instr = wide(&t!("dialog.about_app"));
+    let main_instr = wide(&about_heading());
     let content = wide(ABOUT_CONTENT);
 
     let cfg = TASKDIALOGCONFIG {
         cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
         hwndParent: hwnd,
-        dwFlags: windows::Win32::UI::Controls::TDF_POSITION_RELATIVE_TO_WINDOW,
-        pfCallback: Some(super::window_state::center_task_dialog),
+        dwFlags: TDF_POSITION_RELATIVE_TO_WINDOW | TDF_ENABLE_HYPERLINKS,
+        pfCallback: Some(about_callback),
         lpCallbackData: hwnd.0,
         dwCommonButtons: TDCBF_OK_BUTTON,
         pszWindowTitle: PCWSTR(title.as_ptr()),
         pszMainInstruction: PCWSTR(main_instr.as_ptr()),
         pszContent: PCWSTR(content.as_ptr()),
-        Anonymous1: TASKDIALOGCONFIG_0::default(),
-        Anonymous2: TASKDIALOGCONFIG_1::default(),
         ..Default::default()
     };
 
@@ -10173,29 +10197,6 @@ fn display_version(tag: &str) -> String {
     format!("V{}", tag.trim_start_matches(['v', 'V']))
 }
 
-fn format_window_title(path: &std::path::Path) -> String {
-    // Version baked in at compile time via env!("CARGO_PKG_VERSION")
-    // so a user reporting an issue can read the version straight off
-    // their title bar without opening Help -> About.
-    format!(
-        "AskWall V{} \u{2014} {}",
-        env!("CARGO_PKG_VERSION"),
-        path.display(),
-    )
-}
-
-/// Replace the main window's title, e.g. after Open Profile…
-/// switches the loaded profile. Public-in-module so other
-/// handlers (Open / Save As / future Refresh) can call it.
-#[allow(dead_code)]
-pub(super) fn set_window_title(hwnd: HWND, path: &std::path::Path) {
-    let title = wide(&format_window_title(path));
-    unsafe {
-        let _ =
-            windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(hwnd, PCWSTR(title.as_ptr()));
-    }
-}
-
 /// Two-segment status bar: filter state on the left (60% of width),
 /// item count on the right.
 fn update_status_parts(status: HWND, total_w: i32) {
@@ -10462,18 +10463,20 @@ mod tests {
         for prefix in ["", "v", "V"] {
             assert_eq!(display_version(&format!("{prefix}{version}")), format!("V{version}"));
         }
-        assert!(format_window_title(std::path::Path::new("profile.xml"))
-            .starts_with(concat!("AskWall V", env!("CARGO_PKG_VERSION"), " ")));
     }
 
     #[test]
-    fn about_keeps_version_and_credits_without_links() {
-        assert_eq!(ABOUT_CONTENT.lines().next(), Some(concat!("AskWall V", env!("CARGO_PKG_VERSION"))));
+    fn about_shows_version_project_link_and_credits() {
+        assert_eq!(about_heading(), concat!("AskWall V", env!("CARGO_PKG_VERSION")));
+        assert!(!ABOUT_CONTENT.contains(env!("CARGO_PKG_VERSION")));
+        let repo = "https://github.com/JackCoreLab/AskWall";
+        assert_eq!(env!("CARGO_PKG_REPOSITORY"), repo);
+        assert!(ABOUT_CONTENT.starts_with(&format!(r#"<a href="{repo}">GitHub</a>"#)));
+        assert_eq!(ABOUT_CONTENT.matches(repo).count(), 1);
+        assert_eq!(ABOUT_CONTENT.matches("href=").count(), 1);
         assert!(ABOUT_CONTENT.contains("amwall contributors"));
         assert!(ABOUT_CONTENT.contains("GNU General Public License v3.0 or later"));
         assert!(ABOUT_CONTENT.contains("Henry++"));
-        assert!(!ABOUT_CONTENT.contains("://"));
-        assert!(!ABOUT_CONTENT.contains("href="));
     }
 
     #[test]

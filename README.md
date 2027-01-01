@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/JackCoreLab/AskWall/releases/download/V1.0.0/AskWall_V1.0.0.zip"><strong>Download portable ZIP</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/JackCoreLab/AskWall/releases/download/V1.0.0/AskWall_V1.0.0.exe">Standalone EXE</a> &nbsp;·&nbsp;
+  <a href="https://github.com/JackCoreLab/AskWall/releases/download/V1.0.0/AskWall.exe">Standalone EXE</a> &nbsp;·&nbsp;
   <a href="https://github.com/JackCoreLab/AskWall/releases/tag/V1.0.0">V1.0.0 release notes</a> &nbsp;·&nbsp;
   <a href="docs/guide.md">User guide</a>
 </p>
@@ -29,6 +29,8 @@
 1. **Choose a download.** The standalone EXE stores settings in `%APPDATA%\AskWall`. For portable mode, extract the entire ZIP to a writable folder. Keep `AskWall.ini` beside `AskWall.exe`. When updating a portable copy, keep your existing settings and rules.
 2. **Start AskWall as administrator.** Check your rules before turning on **Protection**. A fresh profile starts with protection off and network alerts on.
 3. **Open an app.** The first time an eligible connection is blocked, review the publisher, file path and destination. Choose **Allow** or **Block**. If the app has already reported a connection error, retry the connection after allowing it.
+
+Both downloads run as `AskWall.exe`. Find the version under **Help → About**. If you used a standalone EXE with a version in its name, [update your shortcuts and sign-in settings](docs/guide.md#getting-started).
 
 > [!IMPORTANT]
 > Enabling protection changes Windows network filtering and can interrupt remote access. If you rely on a remote session, make sure you have another way to reach the PC before switching it on.
