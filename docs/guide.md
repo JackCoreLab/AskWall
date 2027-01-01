@@ -8,6 +8,8 @@ The standalone EXE uses the current user's application data folder. For portable
 
 Run AskWall as administrator to manage protection and receive connection requests. If you're working remotely, make sure you have another way to access the PC before enabling protection.
 
+While the status bar shows **Checking apps · Read-only**, you can browse and search your saved apps. Rules already installed stay in effect. You can edit rules and respond to new connection requests once the check finishes.
+
 Both editions use `AskWall.exe`. Open **Help → About** to check the version or select **GitHub** to visit the project.
 
 If your old standalone executable had a version in its name, exit AskWall completely and update any shortcuts to point to the new file. If **Start at sign-in** was enabled, run the new file, turn that option off in **Settings → General** and save. Turn it back on and save again to register the new path.

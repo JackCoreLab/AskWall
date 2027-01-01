@@ -21,7 +21,7 @@ use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows::core::{GUID, PCWSTR};
 
 use super::app_metadata::{fixed_versions, open_local_executable, version_block, version_value};
-use crate::hash::sha256_bytes;
+use crate::hash::{sha256_bytes, sha256_reader};
 use crate::package_identity::{drive_path, file_id, folded_eq, replaced_file};
 use crate::profile::{App, UpdateIdentity};
 
@@ -258,12 +258,9 @@ fn check_sample(file: &mut (impl Read + Seek), len: u64, expected_hash: &str) ->
 
 fn sample_digest(file: &mut (impl Read + Seek), len: u64) -> Option<String> {
     file.rewind().ok()?;
-    let len = u32::try_from(len).ok()? as usize;
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(len).ok()?;
-    file.read_to_end(&mut bytes).ok()?;
-    if bytes.len() != len { return None; }
-    sha256_bytes(&bytes)
+    let len = u32::try_from(len).ok()?;
+    let (digest, read) = sha256_reader(file)?;
+    (read == len).then_some(digest)
 }
 
 fn identity(
@@ -563,6 +560,7 @@ mod tests {
         unchanged.set_position(3);
         assert_eq!(check_sample(&mut unchanged, 9, &hash), Some(()));
         assert_eq!(check_sample(&mut Cursor::new(b"new image"), 9, &hash), None);
+        assert_eq!(check_sample(&mut unchanged, 8, &hash), None);
         assert_eq!(check_sample(&mut unchanged, 10, &hash), None);
         assert_eq!(check_sample(&mut unchanged, u64::MAX, &hash), None);
     }

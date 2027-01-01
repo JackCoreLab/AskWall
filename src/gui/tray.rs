@@ -47,6 +47,7 @@ use super::wide;
 /// gray-out gating (Fable #30). Built at the call site from `WndState`
 /// + `Settings` so `tray` stays free of the main-window types.
 pub struct TrayMenuState {
+    pub checking: bool,
     pub protection: Option<bool>,
     pub enable_notifications: bool,
     /// Whether the error log (`swaplog.txt`) exists — the Errors-log
@@ -251,7 +252,7 @@ pub fn show_context_menu(hwnd: HWND, st: &TrayMenuState) {
         Some(false) => t!("tray.enable_filters"),
         None => t!("tray.check_protection"),
     };
-    append_item(menu, IDM_TRAY_START, &toggle, false, false);
+    append_item(menu, IDM_TRAY_START, &toggle, false, st.checking);
     append_sep(menu);
 
     append_item(
@@ -259,11 +260,11 @@ pub fn show_context_menu(hwnd: HWND, st: &TrayMenuState) {
         IDM_TRAY_ENABLENOTIFICATIONS_CHK,
         &t!("tray.notifications_title"),
         st.enable_notifications,
-        false,
+        st.checking,
     );
     if let Ok(logm) = unsafe { CreatePopupMenu() } {
         append_item(logm, IDM_TRAY_LOGSHOW, &t!("tray.log_show"), false, false);
-        append_item(logm, IDM_TRAY_LOGCLEAR, &t!("tray.log_clear"), false, false);
+        append_item(logm, IDM_TRAY_LOGCLEAR, &t!("tray.log_clear"), false, st.checking);
         append_submenu(menu, logm, &t!("tray.logging_title"));
     }
 
@@ -271,13 +272,13 @@ pub fn show_context_menu(hwnd: HWND, st: &TrayMenuState) {
     if st.error_log_exists {
         if let Ok(errm) = unsafe { CreatePopupMenu() } {
             append_item(errm, IDM_TRAY_LOGSHOW_ERR, &t!("tray.log_show"), false, false);
-            append_item(errm, IDM_TRAY_LOGCLEAR_ERR, &t!("tray.log_clear"), false, false);
+            append_item(errm, IDM_TRAY_LOGCLEAR_ERR, &t!("tray.log_clear"), false, st.checking);
             append_submenu(menu, errm, &t!("tray.error_log_title"));
         }
     }
 
     append_sep(menu);
-    append_item(menu, IDM_SETTINGS, &t!("tray.settings"), false, false);
+    append_item(menu, IDM_SETTINGS, &t!("tray.settings"), false, st.checking);
     append_sep(menu);
     append_item(menu, IDM_ABOUT, &t!("tray.about"), false, false);
     append_sep(menu);

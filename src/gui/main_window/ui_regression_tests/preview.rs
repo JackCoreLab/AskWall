@@ -1417,6 +1417,52 @@ fn render_wide_preview() {
 }
 
 #[test]
+#[ignore = "Set ASKWALL_SAMPLE_PROFILE to a trusted local profile for read-only startup timing"]
+fn measure_startup() {
+    use std::time::Instant;
+    let path = PathBuf::from(std::env::var_os("ASKWALL_SAMPLE_PROFILE").unwrap());
+    let fixed = |path: &Path| {
+        let Some(Component::Prefix(p)) = path.components().next() else { return false };
+        let Prefix::Disk(drive) = p.kind() else { return false };
+        let root = wide(&format!("{}:\\", drive as char));
+        path.is_absolute() && unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } == 3
+    };
+    assert!(fixed(&path));
+    let mut profile = crate::profile::load_user(&path).unwrap();
+    let files = profile.apps.iter().filter(|a| a.kind() == crate::profile::AppKind::File);
+    let count = files.clone().count();
+    assert!(count > 0 && files.into_iter().all(|a| fixed(&a.resolved_path())));
+    let (state, _) = prompt_test_state();
+    state.app.profile.replace(profile.clone());
+    let start = Instant::now();
+    let window = TestWindow::new();
+    let hwnd = window.0;
+    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, &state as *const _ as isize); }
+    create_controls(hwnd, &state).unwrap();
+    let list = state.listviews[0].get();
+    let controls = [state.toolbar.get(), state.search.get(), state.tab.get(), list, state.status.get()];
+    let image = render(&window, &controls);
+    let first = start.elapsed();
+    // Profile order does not imply visibility in a grouped list. The first
+    // record can belong to a collapsed group or be outside the viewport.
+    let rows = unsafe { SendMessageW(list, LVM_GETITEMCOUNT, WPARAM(0), LPARAM(0)) }.0;
+    assert!(rows > 0);
+    for row in 0..rows {
+        set_subitem(list, row as i32, 0, "");
+    }
+    check_text_rendered(&image, &render(&window, &controls));
+    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0); }
+    drop(window);
+    unsafe { let _ = DeleteObject(state.font.get()); }
+
+    // Time the identical file review on an isolated copy. No session,
+    // tray, event feed, policy engine or profile writer is started.
+    let start = Instant::now();
+    let _ = startup::review_files(&mut profile.apps);
+    eprintln!("Local files: {count}, native offscreen frame: {first:?}, file review: {:?}", start.elapsed());
+}
+
+#[test]
 #[ignore = "Native tab and viewport changes on a hidden window with synthetic rows"]
 fn render_tab_switches() {
     check_main_preview_environment();

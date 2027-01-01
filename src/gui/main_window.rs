@@ -91,6 +91,7 @@ use rust_i18n::t;
 mod families;
 mod first_alerts;
 mod inventory;
+mod startup;
 use inventory::app_metadata;
 
 use super::dialogs;
@@ -241,6 +242,7 @@ struct HostView {
 
 struct WndState {
     app: Box<App>,
+    startup: std::cell::RefCell<Option<startup::Check>>,
     /// HWND of the toolbar (the action-buttons row). Cached so
     /// `on_size` can MoveWindow it directly without `GetDlgItem`.
     toolbar: Cell<HWND>,
@@ -468,6 +470,7 @@ impl WndState {
     fn with_net_meter(app: Box<App>, net_meter: Option<super::net_meter::NetMeter>) -> Self {
         Self {
             app,
+            startup: Default::default(),
             toolbar: Cell::new(HWND::default()),
             search: Cell::new(HWND::default()),
             tab: Cell::new(HWND::default()),
@@ -675,7 +678,8 @@ pub fn create(app: Box<App>, force_show: bool) -> Result<HWND, String> {
         // registered by the time we either show or hide the
         // window — keeps "Start minimized" honest (the user
         // sees the tray icon as soon as the process is up).
-        if start_minimized {
+        let state = state_ref(hwnd).ok_or("Missing main window state")?;
+        if start_minimized && state.tray_added.get() {
             // Don't paint the main window — the tray icon is
             // the only entry point until the user clicks it.
             // No SW_SHOW means the window never lands on the
@@ -685,6 +689,9 @@ pub fn create(app: Box<App>, force_show: bool) -> Result<HWND, String> {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = UpdateWindow(hwnd);
         }
+        // Starting hidden still needs the same checks. Never wait for a paint
+        // message (or for a tray click) to start protecting a saved profile.
+        start_session(hwnd, state)?;
         Ok(hwnd)
     }
 }
@@ -844,6 +851,13 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_NOTIFY => {
             let nmhdr = unsafe { &*(lparam.0 as *const NMHDR) };
+            if let Some(state) = unsafe { state_ref(hwnd) } {
+                if state.startup.borrow().is_some() {
+                    if let Some(result) = startup::guard_notification(state, nmhdr, lparam) {
+                        return result;
+                    }
+                }
+            }
             if nmhdr.code == NM_CUSTOMDRAW && nmhdr.idFrom == IDC_LOG as usize {
                 use windows::Win32::UI::Controls::{CDDS_POSTPAINT, CDRF_NOTIFYPOSTPAINT};
                 if let Some(state) = unsafe { state_ref(hwnd) } {
@@ -1128,6 +1142,21 @@ unsafe extern "system" fn wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_TIMER => {
+            if let Some(state) = unsafe { state_ref(hwnd) } {
+                if state.startup.borrow().is_some() {
+                    match wparam.0 {
+                        TIMER_EVENT_DRAIN => {
+                            // The WFP subscription continues to queue events. Do not
+                            // change the profile or show a prompt for a stale row.
+                            startup::poll(hwnd, state);
+                            inventory::drain(state);
+                            return LRESULT(0);
+                        }
+                        TIMER_HASH_CHECK | TIMER_POLICY_RETRY | TIMER_PROXY_CHECK => return LRESULT(0),
+                        _ => {}
+                    }
+                }
+            }
             if wparam.0 == TIMER_SAVE_COLUMNS {
                 unsafe {
                     let _ = KillTimer(hwnd, TIMER_SAVE_COLUMNS);
@@ -1255,6 +1284,11 @@ fn on_tray_message(hwnd: HWND, lparam: LPARAM) {
         WM_RBUTTONUP,
     };
     let event = (lparam.0 as u32) & 0xFFFF;
+    // A wizard or confirmation dialog owns input, even when the tray
+    // icon has already been published.
+    if !unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd) }.as_bool() {
+        return;
+    }
     let state = match unsafe { state_ref(hwnd) } {
         Some(s) => s,
         None => return,
@@ -1277,6 +1311,7 @@ fn on_tray_message(hwnd: HWND, lparam: LPARAM) {
             let tray_state = {
                 let s = state.app.settings.borrow();
                 super::tray::TrayMenuState {
+                    checking: state.startup.borrow().is_some(),
                     protection: state.protection.get(),
                     enable_notifications: s.enable_notifications,
                     error_log_exists: error_log_target().is_file(),
@@ -1293,7 +1328,17 @@ fn on_tray_message(hwnd: HWND, lparam: LPARAM) {
 /// `app.profile.custom_rules`.
 fn on_create(hwnd: HWND) -> Result<(), String> {
     let state = unsafe { state_ref(hwnd) }.ok_or("WndState missing in WM_CREATE")?;
+    create_controls(hwnd, state)?;
+    initialize_protection_and_events(hwnd, state);
 
+    // Publish the observed state before any full-file reads. The tray is
+    // also the only visible surface for a minimized sign-in launch.
+    state.taskbar_created_msg.set(super::tray::taskbar_created_message());
+    state.tray_added.set(super::tray::add(hwnd, state.protection.get()));
+    Ok(())
+}
+
+fn create_controls(hwnd: HWND, state: &WndState) -> Result<(), String> {
     // Pick up the actual DPI now that we have an HWND. M5.2 applies
     // it once at create + WM_SIZE; full WM_DPICHANGED handling
     // (window-rect adjust on monitor change) is M5.9 polish.
@@ -1344,10 +1389,6 @@ fn on_create(hwnd: HWND) -> Result<(), String> {
     set_status_text(status, 0, &t!("status.filters_unknown"));
     set_status_text(status, 1, "");
 
-    // Keep service and UWP data available to non-list consumers. Settings
-    // populate Apps, and hidden pages first build their native rows on demand.
-    refresh_system_app_caches(state);
-
     // Apply persisted UI settings: menu checks + always-on-top +
     // search-bar visibility. After this the window mirrors what
     // the user left set last time.
@@ -1374,10 +1415,15 @@ fn on_create(hwnd: HWND) -> Result<(), String> {
     state.initializing.set(false);
     on_size(hwnd);
     on_tab_change(hwnd);
+    Ok(())
+}
 
-    initialize_protection_and_events(hwnd, state);
+fn start_session(hwnd: HWND, state: &WndState) -> Result<(), String> {
+    let ready = maybe_run_first_run_wizard(hwnd, state);
     unsafe {
-        SetTimer(hwnd, TIMER_EVENT_DRAIN, EVENT_DRAIN_INTERVAL_MS, None);
+        if SetTimer(hwnd, TIMER_EVENT_DRAIN, EVENT_DRAIN_INTERVAL_MS, None) == 0 {
+            return Err("Could not start the event timer".into());
+        }
         // use_hashes drift enforcement, every 10 min (check_hash_drift
         // no-ops when use_hashes is off). Security audit finding F.1.
         SetTimer(hwnd, TIMER_HASH_CHECK, HASH_CHECK_INTERVAL_MS, None);
@@ -1385,27 +1431,9 @@ fn on_create(hwnd: HWND) -> Result<(), String> {
 
     // A pending migration must not trigger automatic installation.
     // Existing filters still need their normal integrity checks.
-    let ready = maybe_run_first_run_wizard(hwnd, state);
     if ready || state.filters_active() {
         expire_timed_apps(hwnd, state);
-        check_hash_drift(hwnd, state, true);
-    }
-    if ready {
-        try_auto_enable_filters_at_startup(hwnd, state);
-    }
-
-    // Register the always-visible tray icon and the
-    // "TaskbarCreated" broadcast id (so we can re-register on
-    // explorer.exe restart). Done after the initial protection probe
-    // so the icon paints with the correct color/mono variant.
-    state
-        .taskbar_created_msg
-        .set(super::tray::taskbar_created_message());
-    let active = state.protection.get();
-    if super::tray::add(hwnd, active) {
-        state.tray_added.set(true);
-    } else {
-        eprintln!("amwall: Shell_NotifyIcon(NIM_ADD) failed; tray icon unavailable.");
+        startup::begin(hwnd, state, ready);
     }
 
     // Spawn the WinVerifyTrust background worker so the apps-
@@ -1422,7 +1450,7 @@ fn on_create(hwnd: HWND) -> Result<(), String> {
         state.use_certificates_flag.clone(),
     );
     *state.signed_tx.borrow_mut() = Some(tx);
-    inventory::schedule(state);
+    inventory::start(state);
 
     // Reverse-DNS worker: fills `dns_cache` on a background
     // thread and pings the GUI back via WM_USER_DNS_REFRESH after
@@ -1974,7 +2002,7 @@ fn reconcile_timers(hwnd: HWND, state: &WndState) {
     // Temporary permits are volatile. Restore unexpired ones on restart.
     let pending = state.app.profile.borrow().apps.iter().any(|a| a.timer != 0);
     if !pending { return; }
-    if !expire_timed_apps(hwnd, state) && state.filters_active() {
+    if !expire_timed_apps(hwnd, state) && state.startup.borrow().is_none() && state.filters_active() {
         reinstall_filters_if_active(hwnd, state);
     }
 }
@@ -3312,6 +3340,14 @@ fn on_tab_change(hwnd: HWND) {
 
 /// Update the count without rebuilding or re-enumerating the selected view.
 fn update_item_count(state: &WndState, slot: usize) {
+    if state.startup.borrow().is_some() {
+        set_status_text(state.status.get(), 1, &t!("status.startup_check"));
+        return;
+    }
+    show_item_count(state, slot);
+}
+
+fn show_item_count(state: &WndState, slot: usize) {
     let Some(lv) = state.listviews.get(slot).map(Cell::get) else {
         return;
     };
@@ -3355,6 +3391,11 @@ fn on_command(hwnd: HWND, id: u32, notif: u32) {
         return;
     }
     let id = id as u16;
+    if !startup::read_only_command(id)
+        && unsafe { state_ref(hwnd) }.is_some_and(|s| s.startup.borrow().is_some())
+    {
+        return;
+    }
     // Apps "Rules" submenu — a contiguous range of per-rule commands
     // (Fable #28). Range-checked before the match, mirroring upstream's
     // IDX_RULES_SPECIAL guard (main.c:3094).
@@ -6647,10 +6688,14 @@ fn hash_drift_verdict(stored: Option<&str>, current: &str) -> HashVerdict {
 
 /// Revoke a changed permit unless the same verified program was upgraded in place.
 fn review_baselines(profile: &mut crate::profile::Profile, complete_identities: bool) -> (bool, Vec<String>) {
+    review_apps(&mut profile.apps, complete_identities)
+}
+
+fn review_apps(apps: &mut [crate::profile::App], complete_identities: bool) -> (bool, Vec<String>) {
     use crate::profile::AppKind;
     let mut disabled = Vec::new();
     let mut changed = false;
-    for app in profile.apps.iter_mut() {
+    for app in apps {
         if app.kind() != AppKind::File {
             continue;
         }
@@ -6682,6 +6727,10 @@ fn review_baselines(profile: &mut crate::profile::Profile, complete_identities: 
 fn check_hash_drift(hwnd: HWND, state: &WndState, complete_identities: bool) {
     if !state.app.settings.borrow().use_hashes { return; }
     let (changed, disabled) = review_baselines(&mut state.app.profile.borrow_mut(), complete_identities);
+    publish_hash_review(hwnd, state, changed, disabled);
+}
+
+fn publish_hash_review(hwnd: HWND, state: &WndState, changed: bool, disabled: Vec<String>) {
     if changed {
         save_profile_to_disk(state);
     }

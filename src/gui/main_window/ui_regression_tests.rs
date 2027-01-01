@@ -37,6 +37,89 @@ fn prompt_test_state() -> (WndState, crate::profile::App) {
     (WndState::with_net_meter(app, None), item)
 }
 
+#[test]
+fn startup_file_checks_match_the_serial_policy_and_order() {
+    let (_, item) = prompt_test_state();
+    let mut apps = Vec::new();
+    for name in ["Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE", "build.rs", "package.py"] {
+        let mut app = item.clone();
+        app.path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+        app.is_enabled = name != "NOTICE";
+        app.explicit_block = !app.is_enabled;
+        app.hash = Some("0".repeat(64));
+        apps.push(app);
+    }
+    let mut serial = apps.clone();
+    let expected = review_apps(&mut serial, true);
+    assert_eq!(expected.1, ["Cargo.toml", "Cargo.lock", "LICENSE", "build.rs", "package.py"]);
+    assert_eq!(startup::review_files(&mut apps), expected);
+    assert_eq!(apps, serial);
+    assert!(apps[3].explicit_block);
+}
+
+#[test]
+fn startup_allows_browsing_and_never_restores_an_expired_grant() {
+    use windows::Win32::UI::Controls::{LVN_ITEMCHANGING, NMLISTVIEW, SB_GETTEXTW};
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use std::time::{Duration, Instant};
+
+    let (state, mut item) = prompt_test_state();
+    item.is_enabled = true;
+    item.timer = crate::decisions::now() + 60;
+    state.app.profile.borrow_mut().apps[0] = item;
+    let window = TestWindow::new();
+    let hwnd = window.0;
+    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, &state as *const _ as isize); }
+    create_controls(hwnd, &state).unwrap();
+    let bar = state.toolbar.get();
+    let list = state.listviews[0].get();
+    let checking = || {
+        let mut text = [0u16; 256];
+        let size = unsafe { SendMessageW(state.status.get(), SB_GETTEXTW, WPARAM(1),
+            LPARAM(text.as_mut_ptr() as isize)) }.0 & 0xffff;
+        String::from_utf16_lossy(&text[..size as usize]) == t!("status.startup_check")
+    };
+    startup::begin(hwnd, &state, false);
+    on_tab_change(hwnd);
+    assert!(checking());
+    assert!(!unsafe { IsWindowEnabled(bar) }.as_bool());
+    assert!(unsafe { IsWindowEnabled(list) }.as_bool());
+    assert!(unsafe { IsWindowEnabled(state.search.get()) }.as_bool());
+    assert!(startup::read_only_command(IDM_FIND));
+    for id in [IDM_TRAY_START, IDM_SETTINGS, IDM_RELOAD_PROFILE, IDM_ALLOW, IDM_DELETE] {
+        assert!(!startup::read_only_command(id));
+    }
+    let notify = |new_state| {
+        let mut change = NMLISTVIEW::default();
+        change.hdr.code = LVN_ITEMCHANGING;
+        change.hdr.hwndFrom = list;
+        change.hdr.idFrom = IDC_APPS_PROFILE as usize;
+        change.uOldState = 2 << 12;
+        change.uNewState = new_state;
+        unsafe { wnd_proc(hwnd, WM_NOTIFY, WPARAM(0), LPARAM(&change as *const _ as isize)) }.0
+    };
+    assert_eq!(notify(1 << 12), 1);
+    assert_eq!(notify((2 << 12) | LVIS_FOCUSED.0), 0);
+
+    // Simulate the expiry timer without saving anything or opening WFP.
+    assert_eq!(crate::decisions::revoke_timers(&mut state.app.profile.borrow_mut().apps, i64::MAX), 1);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.startup.borrow().is_some() {
+        assert!(Instant::now() < deadline);
+        unsafe { wnd_proc(hwnd, WM_TIMER, WPARAM(TIMER_EVENT_DRAIN), LPARAM(0)); }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!checking());
+    assert!(unsafe { IsWindowEnabled(bar) }.as_bool());
+    assert!(!state.app.profile.borrow().apps[0].is_enabled);
+    state.app.settings.borrow_mut().use_hashes = false;
+    startup::begin(hwnd, &state, false);
+    assert!(state.startup.borrow().is_none());
+    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0); }
+    drop(window);
+    unsafe { let _ = DeleteObject(state.font.get()); }
+}
+
 fn prompt_token(app: &crate::profile::App, id: u64) -> WPARAM {
     WPARAM(super::super::msg_slab::stash(
         super::super::connect_dialog::PromptEvent {

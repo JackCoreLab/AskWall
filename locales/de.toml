@@ -163,6 +163,7 @@ settings = "Einstellungen"
 
 # --- Statusleiste ---
 [status]
+startup_check = "Apps werden geprüft · Schreibgeschützt"
 no_missing = "Keine entfernbaren Einträge für fehlende Dateien."
 missing_changed = "Ein Eintrag oder eine Datei hat sich geändert. Bitte erneut prüfen."
 selection_allowed = "Netzwerkzugriff für %{count} ausgewählte Einträge zugelassen"

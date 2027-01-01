@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 pub(super) type Entries = HashMap<PathBuf, LocalMetadata>;
 
 enum Batch {
+    System(Vec<services_enum::ServiceEntry>, Vec<uwp_enum::PackageEntry>),
     Files(Entries),
     Alerts(Vec<first_alerts::Ready>),
     Services(Vec<services_enum::ServiceEntry>),
@@ -51,8 +52,23 @@ fn profile_files(state: &WndState) -> HashSet<PathBuf> {
         .map(|app| app.resolved_path().into_owned()).collect()
 }
 
-fn selected(state: &WndState) -> usize {
+pub(super) fn selected(state: &WndState) -> usize {
     unsafe { SendMessageW(state.tab.get(), TCM_GETCURSEL, WPARAM(0), LPARAM(0)) }.0 as usize
+}
+
+/// Warm both hidden pages once, without holding up the first paint or
+/// making policy reconciliation depend on an inventory query.
+pub(super) fn start(state: &WndState) {
+    let (tx, rx) = mpsc::channel();
+    match std::thread::Builder::new().name("AskWall system apps".into()).spawn(move || {
+        let _ = tx.send(Batch::System(services_enum::enumerate(), uwp_enum::enumerate()));
+    }) {
+        Ok(_) => *state.inventory_job.borrow_mut() = Some(Job { rx, stale: false, pending: None }),
+        Err(e) => {
+            eprintln!("AskWall: system app enumeration: {e}");
+            schedule(state);
+        }
+    }
 }
 
 pub(super) fn refresh(state: &WndState, slot: usize) {
@@ -248,6 +264,13 @@ pub(super) fn drain(state: &WndState) {
             &mut state.app_inventory.borrow_mut(), files, &profile_files(state), stale,
         ).then_some(0),
         _ if stale => None,
+        Batch::System(services, packages) => {
+            state.services.replace(services);
+            state.uwp_packages.replace(packages);
+            state.rows_dirty[1].set(true);
+            state.rows_dirty[2].set(true);
+            matches!(active, 1 | 2).then_some(active)
+        }
         Batch::Alerts(ready) => {
             first_alerts::present(state, ready);
             None

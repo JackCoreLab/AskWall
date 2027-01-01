@@ -163,6 +163,7 @@ settings = "Settings"
 
 # --- Status bar messages ---
 [status]
+startup_check = "Checking apps · Read-only"
 no_missing = "No entries for missing files can be removed."
 missing_changed = "An entry or file has changed. Check again."
 selection_allowed = "Network access allowed for %{count} selected items"

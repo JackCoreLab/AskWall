@@ -161,6 +161,7 @@ settings = "設定"
 
 # --- 狀態列訊息 ---
 [status]
+startup_check = "正在驗證應用程式，暫時唯讀"
 no_missing = "沒有可清理的失效記錄"
 missing_changed = "記錄或檔案狀態已變更，請重新檢查"
 selection_allowed = "已允許選取的 %{count} 個項目連線"

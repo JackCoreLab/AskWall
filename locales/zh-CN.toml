@@ -161,6 +161,7 @@ settings = "设置"
 
 # --- 状态栏消息 ---
 [status]
+startup_check = "正在核验应用，暂时只读"
 no_missing = "没有可清理的失效记录"
 missing_changed = "记录或文件状态已变化，请重新检查"
 selection_allowed = "已允许所选的 %{count} 项联网"

@@ -1,11 +1,8 @@
 // amwall — file hashing for the use_hashes parity feature.
 // Copyright (C) 2026  amwall contributors. Licensed GPL-3.0-or-later.
 //
-// SHA-256 hex digest of an exe on disk. Wraps `BCryptHash` (one-
-// shot CNG hash) using the `BCRYPT_SHA256_ALG_HANDLE` pseudo-
-// handle — no `BCryptOpenAlgorithmProvider` round-trip needed
-// since SHA-256 is one of the built-in algorithm handles Windows
-// 10+ exposes directly.
+// File reads use a bounded buffer. Small in-memory inputs use
+// BCryptHash directly with the same Windows SHA-256 provider.
 //
 // Mirrors upstream simplewall's `_r_crypt_getfilehash` shape
 // (helper.c:1759) — same algorithm (BCRYPT_SHA256_ALGORITHM),
@@ -17,27 +14,60 @@
 // user-mode shell can't resolve). Callers treat `None` as
 // "skip this app, don't try to drift-check".
 
-
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 #[cfg(windows)]
-use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+use windows::Win32::Security::Cryptography::{
+    BCRYPT_HASH_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCryptCreateHash, BCryptDestroyHash,
+    BCryptFinishHash, BCryptHash, BCryptHashData,
+};
 
 const SHA256_LEN: usize = 32;
+const CHUNK_SIZE: usize = 64 * 1024;
+
+struct HashHandle(BCRYPT_HASH_HANDLE);
+
+impl Drop for HashHandle {
+    fn drop(&mut self) {
+        unsafe { let _ = BCryptDestroyHash(self.0); }
+    }
+}
 
 /// Compute the SHA-256 of the file at `path` and return the
 /// lowercase-hex form (64 chars). Returns `None` if the file
 /// can't be opened or read.
-///
-/// Reads the whole file into memory then hands it to `BCryptHash`
-/// in one shot. For typical exe sizes (a few MB) that's well
-/// within budget; for very large files (an installer staging an
-/// uncompressed video, etc.) a streaming approach with
-/// `BCryptHashData` would be better, but no app amwall would
-/// per-app-permit is in that range.
 pub fn sha256_file(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    sha256_bytes(&bytes)
+    let mut file = std::fs::File::open(path).ok()?;
+    Some(sha256_reader(&mut file)?.0)
+}
+
+/// Return the digest and byte count so locked samples can verify their length.
+pub(crate) fn sha256_reader(reader: &mut impl Read) -> Option<(String, u32)> {
+    let mut raw = BCRYPT_HASH_HANDLE::default();
+    if unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut raw, None, None, 0) }.0 != 0 {
+        return None;
+    }
+    let hash = HashHandle(raw);
+    let mut buffer = vec![0; CHUNK_SIZE];
+    let mut total = 0u32;
+    loop {
+        let n = match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        total = total.checked_add(n as u32)?;
+        if unsafe { BCryptHashData(hash.0, &buffer[..n], 0) }.0 != 0 {
+            return None;
+        }
+    }
+    let mut digest = [0u8; SHA256_LEN];
+    if unsafe { BCryptFinishHash(hash.0, &mut digest, 0) }.0 != 0 {
+        return None;
+    }
+    Some((hex_lower(&digest), total))
 }
 
 /// Hash a slice directly. Pulled out so unit tests can pin the
@@ -83,6 +113,29 @@ mod tests {
             h,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn streamed_digest_matches_one_shot_across_chunk_boundaries() {
+        for len in [0, CHUNK_SIZE, 2 * CHUNK_SIZE + 17] {
+            let input: Vec<u8> = (0..len).map(|i| i as u8).collect();
+            let (digest, count) = sha256_reader(&mut input.as_slice()).unwrap();
+            assert_eq!(count as usize, len);
+            assert_eq!(digest, sha256_bytes(&input).unwrap());
+        }
+    }
+
+    #[test]
+    fn streamed_digest_continues_short_reads_and_rejects_partial_errors() {
+        struct FailedRead;
+        impl Read for FailedRead {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(ErrorKind::PermissionDenied.into())
+            }
+        }
+        let mut split = b"a".as_slice().chain(b"bc".as_slice());
+        assert_eq!(sha256_reader(&mut split), Some((sha256_bytes(b"abc").unwrap(), 3)));
+        assert!(sha256_reader(&mut b"a".as_slice().chain(FailedRead)).is_none());
     }
 
     #[test]

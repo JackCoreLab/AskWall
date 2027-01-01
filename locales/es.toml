@@ -163,6 +163,7 @@ settings = "Configuración"
 
 # --- Barra de estado ---
 [status]
+startup_check = "Verificando aplicaciones · Solo lectura"
 no_missing = "No hay entradas de archivos ausentes que se puedan eliminar."
 missing_changed = "Ha cambiado una entrada o un archivo. Revisa la lista de nuevo."
 selection_allowed = "Acceso a la red permitido para los %{count} elementos seleccionados"

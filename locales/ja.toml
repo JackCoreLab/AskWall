@@ -161,6 +161,7 @@ settings = "設定"
 
 # --- ステータスバーメッセージ ---
 [status]
+startup_check = "アプリを確認中 · 読み取り専用"
 no_missing = "ファイルがなく削除できる項目はありません。"
 missing_changed = "項目またはファイルの状態が変わりました。再確認してください。"
 selection_allowed = "選択した %{count} 件の通信を許可しました"
