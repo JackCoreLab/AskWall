@@ -4,7 +4,7 @@
 
 ## Getting started
 
-The standalone EXE uses the current user's application data folder. For portable mode, extract the entire ZIP to a writable folder, keeping the empty `AskWall.ini` beside `AskWall.exe`. Preserve your existing INI when upgrading. Portable mode changes where your settings live. Enabling protection still changes system network filtering.
+The standalone EXE stores settings in `%APPDATA%\AskWall`. For portable mode, extract the entire ZIP into its own writable folder and run `AskWall.exe`. Keep the empty `AskWall.ini` beside it to enable portable mode and store your settings. Portable mode changes where your settings live. Enabling protection still changes system network filtering.
 
 Run AskWall as administrator to manage protection and receive connection requests. If you're working remotely, make sure you have another way to access the PC before enabling protection.
 
@@ -18,8 +18,6 @@ If a required check cannot be completed, AskWall leaves protection off or skips 
 Closing the window keeps AskWall running in the tray. Exiting completely cancels selections still awaiting verification and any pending request to turn on protection manually. You can edit rules and respond to new connection requests after the startup check.
 
 Both editions use `AskWall.exe`. Open **Help → About** to check the version or select **GitHub** to visit the project.
-
-If your old standalone executable had a version in its name, exit AskWall completely and update any shortcuts to point to the new file. If **Start at sign-in** was enabled, run the new file, turn that option off in **Settings → General** and save. Turn it back on and save again to register the new path.
 
 ## Decisions and protection
 
@@ -41,7 +39,7 @@ Press Alt or F10 to focus the menu bar. It contains **File**, **Edit**, **View**
 
 Choose **Settings** on the toolbar or in the tray menu, or press Ctrl+P. All three open the same window with six categories in the sidebar — **General**, **Appearance**, **Network rules**, **Blocklist**, **Notifications** and **Logs**.
 
-With no existing settings, AskWall enables network alerts, silences them in full screen, enables single-click tray access and shows the publisher from a verified signature. In-app and file logging are both off by default. Upgrades keep saved alert, logging and exclusion settings. Previous reminder intervals no longer apply.
+By default, AskWall enables network alerts, silences them in full screen, enables single-click tray access and shows the publisher from a verified signature. In-app and file logging are both off by default.
 
 - **General** controls startup at sign-in, starting minimized and display language. The language follows Windows by default. You can also select one of nine languages. Saving a language change restarts AskWall.
 - **General** has two independent exit confirmations. While temporary access is active, only the setting for active timers applies. Otherwise, only the regular exit setting applies.
@@ -59,7 +57,7 @@ With no existing settings, AskWall enables network alerts, silences them in full
 - You can enable **Save firewall events to a file** independently. The default file is `%APPDATA%\AskWall\AskWall.log`, or `AskWall.log` next to `AskWall.exe` in portable mode. You can change the path under **Settings → Logs**. When running as administrator, AskWall writes to the default path if you choose a location outside the data folder.
 - Use the tray menu to open or clear the event log or the error log. **Clear log** permanently clears the events shown in the app and the contents of the log file. Clearing the error log affects only that log.
 
-## Managing components and upgrades
+## Managing app components and permissions after app updates
 
 **Apps** groups components of one installation when their publishers and verified signing certificates match. For software under Program Files with no registered install folder, AskWall also checks the product name, version and folder structure to recognize components in different subfolders of the same version directory. Different products with the same publisher and version stay separate. Shared Windows hosts always stay separate.
 
@@ -90,7 +88,7 @@ If a helper has no icon, AskWall can use the registered launcher icon for a uniq
 
 **Unverified** means the publisher name came from installation metadata or the file itself. **Unknown** means no publisher name was available. AskWall can check signatures using the local certificate cache. A verified signature alone cannot guarantee safe behavior.
 
-With protection on, an explicit block on a regular app takes priority over AskWall allow rules. With the loopback exception on, ordinary communication on the same PC can still work. Earlier muted entries retain their previous policy. Choose **Block** to record an explicit denial.
+With protection on, an explicit block on a regular app takes priority over AskWall allow rules. With the loopback exception on, ordinary communication on the same PC can still work. Muting only affects alerts. To deny access, select **Block** in the app list.
 
 **Local proxy** in a prompt identifies the proxy endpoint. Your choice applies to the requesting app. The proxy program still needs its own network access. AskWall applies the usual outbound rules to TCP connections to loopback addresses and ports explicitly listed in Windows proxy settings or inherited at launch through `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`. It recognizes `localhost`, IPv4 loopback and `::1`. It does not inspect private app settings, run proxy scripts or identify arbitrary tunnels.
 
@@ -110,17 +108,15 @@ In **Connections**, a blue highlight marks an established TCP connection to a di
 
 TCP direction identifies the initiator when known. UDP shows the observed peer and whether data was sent, received or both. **Recent activity** includes sampled exchanges that no longer match a live connection. These entries cannot be closed. The view is a limited snapshot and can miss short exchanges.
 
-## Testing, upgrades and backups
+## Testing and backups
 
 Test filtering in an isolated Windows environment with a recovery plan. It can affect existing firewall policies and remote sessions. This build has not completed live testing for reboot, recovery after power loss or coexistence with other firewalls.
 
-Before upgrading, exit AskWall and back up settings and rules together. The standalone build normally stores `settings.txt` and `profile.xml` in `%APPDATA%\AskWall`. For portable mode, copy `AskWall.ini` and `profile.xml` from the program folder. Include any separate profile you use.
-
-Earlier builds did not record which apps had already shown a prompt. After upgrading, each app still under **Pending** may prompt once more on its next eligible connection. Saved allow and block decisions are preserved. Muted entries without an explicit block decision remain unchanged. Pages with a different column count revert to their default widths and order. Other pages retain their layouts.
-
-**Do not open the updated profile in an older build.** Earlier builds may reject saved executable identities or alert state and may fail to load the rules. To roll back, exit AskWall and save a separate copy of your current data. Restore the old executable and its matching pre-upgrade settings and rules before starting it. Restoring the backup discards later changes. Review those changes and verify which filters are actually active.
+Exit AskWall completely before backing up settings and rules together. For the standalone edition, copy `settings.txt` and `profile.xml` from `%APPDATA%\AskWall`. For portable mode, copy `AskWall.ini` and `profile.xml` from the program folder. Include any separate profile you use.
 
 Keep a copy of your existing profile before importing rules. AskWall copies the rules into its own data directory. Resolve any decryption errors or conflicting duplicate entries before switching.
+
+**Restoring a backup overwrites changes made since that backup.** Exit AskWall completely, save a separate copy of the current data and restore settings and rules from the same backup. Check the active rules and network behavior in an isolated environment before using the restored configuration.
 
 ## Credits
 

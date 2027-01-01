@@ -24,13 +24,13 @@
 
 <p align="center"><em>Screenshots use sample data. Protection is off in this view, so the groups show saved choices.</em></p>
 
-## Start on Windows x64
+## Get started with AskWall V1.0.0 on Windows x64
 
-1. **Choose a download.** The standalone EXE stores settings in `%APPDATA%\AskWall`. For portable mode, extract the entire ZIP to a writable folder. Keep `AskWall.ini` beside `AskWall.exe`. When updating a portable copy, keep your existing settings and rules.
+1. **Choose a download.** The standalone EXE stores settings in `%APPDATA%\AskWall`. To keep settings with the program, extract the entire portable ZIP to a writable folder and keep `AskWall.ini` beside `AskWall.exe`.
 2. **Start AskWall as administrator.** Check your rules before turning on **Protection**. A fresh profile starts with protection off and network alerts on.
 3. **Open an app.** The first time an eligible connection is blocked, review the publisher, file path and destination. Choose **Allow** or **Block**. If the app has already reported a connection error, retry the connection after allowing it.
 
-Both downloads run as `AskWall.exe`. Find the version under **Help → About**. If you used a standalone EXE with a version in its name, [update your shortcuts and sign-in settings](docs/guide.md#getting-started).
+Both editions run as `AskWall.exe` without a separate runtime. Find the version under **Help → About**.
 
 > [!IMPORTANT]
 > Enabling protection changes Windows network filtering and can interrupt remote access. If you rely on a remote session, make sure you have another way to reach the PC before switching it on.
@@ -44,7 +44,7 @@ Both downloads run as `AskWall.exe`. Find the version under **Help → About**. 
   </picture>
 </p>
 
-AskWall remembers your choice. If you're unsure, close the prompt and return to **Apps → Pending** later. The current rules stay in effect. Repeated attempts by the same unchanged program won't reopen the prompt. A new component or an update that AskWall cannot verify may need a separate decision.
+AskWall remembers your choice. If you're unsure, close the prompt and return to **Apps → Pending** later. Closing the prompt leaves your rules unchanged. Repeated attempts by the same unchanged program won't reopen the prompt. A new component or a program whose identity AskWall cannot verify may need a separate decision.
 
 **Unverified** means the publisher name came from the file or its installation record. Check the executable path before allowing access.
 
@@ -52,7 +52,7 @@ AskWall remembers your choice. If you're unsure, close the prompt and return to 
 | --- | --- |
 | Change a decision | In **Apps**, check or uncheck the program. Search by name, publisher or path with **Ctrl+F**. |
 | Manage components | AskWall groups related files when it can verify a shared installation and signing certificate. Expand a group to control each file. A group choice applies only to listed files. In a shared prompt, uncheck files to leave them pending. |
-| Keep the list tidy after updates | Verified upgrades can reuse the original row. Versions still installed keep separate decisions. Review **Missing files** before removing old entries from **Edit**. |
+| Organize the app list | AskWall can keep your decision when it verifies that a file is the same component of the same app. Versions installed side by side have separate permissions. Review **Missing files** before removing entries from **Edit**. |
 | Allow a program briefly | Right-click one app and choose **Allow for**. Keep AskWall running so it can withdraw access on time. |
 | Change several apps | Ctrl-click or Shift-click rows, then right-click. The menu shows the count. One confirmation covers the entire selection when allowing access. |
 | Manage one Windows service | Use **Services**. Allowing a shared host can affect multiple services, so AskWall asks first. |
