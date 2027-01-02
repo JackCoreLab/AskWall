@@ -172,20 +172,6 @@ pub enum FilterCondition {
     ServiceSecurityDescriptor(Vec<u8>),
 }
 
-/// Resolve an app path to its WFP app-id blob and immediately free it,
-/// reporting only whether resolution *succeeds*. The installer uses
-/// this to pre-flight every `apps=` path in a rule BEFORE adding any
-/// of that rule's filters, so a rule referencing an uninstalled binary
-/// fails atomically instead of leaving a partially-installed rule (a
-/// partial BLOCK rule could fail open). Returns
-/// `WfpError::AppIdFromFileName` for a missing/unreadable file, exactly
-/// as the `AppPath` path in `compile` does. Security audit finding B.
-pub(crate) fn app_id_resolves(path: &std::path::Path) -> Result<(), WfpError> {
-    // Resolving into a throwaway `CompiledConditions` frees the
-    // WFP-heap blob on drop; the real `filter::add` re-resolves.
-    compile(&[FilterCondition::AppPath(path.to_path_buf())]).map(|_| ())
-}
-
 /// Compile a slice of `FilterCondition` into a parallel array of
 /// native `FWPM_FILTER_CONDITION0` plus the backing storage their
 /// pointer fields reference into.
@@ -322,10 +308,9 @@ pub(super) fn compile(
     Ok(storage)
 }
 
-/// Resolve once, before the write transaction. Reusing the returned ID
-/// prevents a path change from redirecting only part of an update.
-pub(crate) fn resolved_app_id(path: PathBuf) -> Result<Vec<u8>, WfpError> {
-    let compiled = compile(&[FilterCondition::AppPath(path)])?;
+/// Pin one identity across all layers of an application or scoped rule.
+pub(crate) fn resolved_app_id(path: &Path) -> Result<Vec<u8>, WfpError> {
+    let compiled = compile(&[FilterCondition::AppPath(path.to_path_buf())])?;
     // SAFETY: compiled owns the blob until after the copy.
     unsafe { app_key(&compiled.natives[0]) }.map(|(_, id)| id.to_vec())
         .ok_or(WfpError::AppIdFromFileName(windows::Win32::Foundation::ERROR_INVALID_DATA.0))

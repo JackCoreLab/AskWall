@@ -52,7 +52,7 @@ pub(crate) fn drive_path(path: &Path) -> Option<&str> {
 
 #[derive(PartialEq, Eq, Debug)]
 enum State {
-    Missing,
+    Missing(PathBuf),
     File,
 }
 
@@ -70,7 +70,10 @@ fn local_file(path: &Path) -> Option<State> {
         current.push(component);
         let meta = match fs::symlink_metadata(&current) {
             Ok(meta) => meta,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Some(State::Missing),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                current.pop();
+                return Some(State::Missing(current));
+            }
             Err(_) => return None,
         };
         if meta.file_attributes() & (FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_OFFLINE.0
@@ -87,12 +90,16 @@ fn local_file(path: &Path) -> Option<State> {
     None
 }
 
-/// Only offer cleanup for a missing executable on a mounted, readable fixed drive.
-/// An unavailable drive, denied parent, junction or cloud placeholder is inconclusive.
+/// The last existing directory before a missing executable or version folder.
+/// A denied parent, offline drive, junction or cloud placeholder is inconclusive.
+pub(crate) fn missing_exe_parent(path: &Path) -> Option<PathBuf> {
+    if !path.extension()?.eq_ignore_ascii_case("exe") { return None; }
+    let State::Missing(parent) = local_file(path)? else { return None };
+    Path::new(drive_path(path)?).is_dir().then_some(parent)
+}
+
 pub(crate) fn definitely_missing(path: &Path) -> bool {
-    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-        && local_file(path) == Some(State::Missing)
-        && drive_path(path).is_some_and(|root| Path::new(root).is_dir())
+    missing_exe_parent(path).is_some()
 }
 
 pub(crate) fn present_file(path: &Path) -> bool {
@@ -100,7 +107,7 @@ pub(crate) fn present_file(path: &Path) -> bool {
 }
 
 pub(crate) fn replaced_file(old: &Path, new: &Path) -> bool {
-    present_file(new) && local_file(old) == Some(State::Missing)
+    present_file(new) && matches!(local_file(old), Some(State::Missing(_)))
 }
 
 pub(crate) fn file_id(file: &File) -> Option<FILE_ID_INFO> {

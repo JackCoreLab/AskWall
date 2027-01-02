@@ -78,9 +78,14 @@ A verified upgrade keeps your original allow or block decision and any temporary
 
 AskWall checks for changes at startup and every ten minutes while running. When loading a profile or enabling hash checks, AskWall can verify an ordinary app’s missing signing identity only if the current file still matches its saved hash. If verification fails, an allowed app may need a new decision after an upgrade. Windows hosts updated in place keep their original row. Refreshing the list only updates displayed details.
 
-**Missing files** is collapsed at the bottom. When you enable protection or rebuild the rules, Windows may report that it cannot find an allowed app. If AskWall confirms the local executable is gone, it keeps your decision and skips that permit so other rules can take effect. This exception excludes blocks, temporary grants, protected entries and paths AskWall cannot verify.
+**Missing files** is collapsed at the bottom of the list. An app’s files can disappear temporarily during an update. AskWall keeps the entries and your decisions for later verification.
 
-Choose **Edit → Remove entries for missing files** to review up to ten paths at a time. Removal clears saved decisions and leaves files on disk untouched. Cleanup skips inaccessible or offline paths, protected or referenced entries, open prompts and temporary grants.
+- For **allowed apps**, AskWall skips the permit if it confirms an ordinary app’s EXE is missing from a local fixed drive. This excludes temporary grants and protected entries.
+- If a **blocked app** disappears from a local fixed drive and AskWall can verify its full original path, it keeps that path blocked when enabling protection or rebuilding rules. This does not affect files with the same name in other folders. The same applies to blocks that resume after temporary access expires and to block rules for specific apps.
+
+AskWall never grants access based on a missing path. If it cannot verify a required path, protection stays off. If protection is already on, the existing rules remain in effect when an update fails, so a permission you tried to revoke may still apply. Check the file location and access permissions shown in the error message.
+
+Choose **Edit → Remove entries for missing files** to review up to ten paths at a time. AskWall removes entries and their saved decisions only after you confirm. Files on disk stay untouched. Cleanup skips inaccessible or offline paths, protected or referenced entries, open prompts and temporary grants.
 
 ## Identifying apps and reading network activity
 

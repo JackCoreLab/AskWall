@@ -282,6 +282,8 @@ includes_hosts = "其中有 %{count} 個系統主控程序，可能影響使用�
 blocked_notification = "已封鎖：%{app}"
 elevate_offer_body = "管理防護、接收網路事件與顯示連線要求需要系統管理員權限。\n\n是否立即以系統管理員身分重新啟動 AskWall？"
 filter_update_failed = "無法套用原則。請檢查防護狀態與尚未生效的變更。"
+filter_path_failed = "無法確認程式路徑，請檢查檔案位置和存取權限。\n%{path}"
+filter_rule_path_failed = "無法確認規則「%{rule}」中的程式路徑，請檢查檔案位置和存取權限。\n%{path}"
 
 # --- 右鍵選單 ---
 [context]

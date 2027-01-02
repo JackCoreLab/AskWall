@@ -282,6 +282,8 @@ includes_hosts = "시스템 호스트 프로세스 %{count}개가 포함되어 �
 blocked_notification = "차단됨: %{app}"
 elevate_offer_body = "보호 설정을 관리하고 네트워크 이벤트를 수신하며 연결 요청을 표시하려면 관리자 권한이 필요합니다.\n\n지금 AskWall을 관리자 권한으로 다시 시작하시겠습니까?"
 filter_update_failed = "정책을 적용하지 못했습니다. 보호 상태와 적용되지 않은 변경 사항을 확인하세요."
+filter_path_failed = "앱 경로를 확인할 수 없습니다. 파일 위치와 접근 권한을 확인하세요.\n%{path}"
+filter_rule_path_failed = "‘%{rule}’ 규칙에 지정된 앱 경로를 확인할 수 없습니다. 파일 위치와 접근 권한을 확인하세요.\n%{path}"
 
 # --- 컨텍스트 메뉴 ---
 [context]

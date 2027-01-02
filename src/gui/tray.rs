@@ -130,11 +130,21 @@ fn build_data(hwnd: HWND, active: Option<bool>) -> NOTIFYICONDATAW {
     }
 
     let status = t!(super::protection_status_key(active));
-    let wtip = wide(&format!("AskWall V{} · {status}", env!("CARGO_PKG_VERSION")));
+    let wtip = wide(&format!("AskWall · {status}"));
     let n = wtip.len().min(nid.szTip.len() - 1);
     nid.szTip[..n].copy_from_slice(&wtip[..n]);
 
     nid
+}
+
+#[test]
+fn tray_tooltip_shows_only_name_and_protection_status() {
+    for active in [Some(true), Some(false), None] {
+        let tip = build_data(HWND::default(), active).szTip;
+        let end = tip.iter().position(|&c| c == 0).unwrap();
+        let status = t!(super::protection_status_key(active));
+        assert_eq!(String::from_utf16(&tip[..end]).unwrap(), format!("AskWall · {status}"));
+    }
 }
 
 /// NIM_ADD. Returns true on success; false means the shell

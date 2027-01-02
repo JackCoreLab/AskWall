@@ -39,6 +39,7 @@ use crate::wfp::condition::{FilterCondition, IpProto};
 use crate::wfp::filter::{self, FilterAction};
 use crate::wfp::{CleanupReport, WfpEngine, WfpError, provider, sublayer};
 
+mod app_path;
 pub(crate) mod proxy;
 
 /// Stable provider GUID — randomly generated, hardcoded so that
@@ -243,6 +244,11 @@ pub enum InstallError {
         rule_name: String,
         reason: String,
     },
+    AppPath {
+        path: PathBuf,
+        rule_name: Option<String>,
+        status: u32,
+    },
     TimerExpired,
     PolicyChanged,
     InvalidAppFilter(u64),
@@ -270,6 +276,14 @@ impl std::fmt::Display for InstallError {
             }
             Self::RuleScope { rule_name, reason } => {
                 write!(f, "rule `{rule_name}`: {reason}")
+            }
+            Self::AppPath { path, rule_name, status } => {
+                let path = path.to_string_lossy();
+                let message = match rule_name {
+                    Some(rule) => rust_i18n::t!("message.filter_rule_path_failed", rule = rule, path = path),
+                    None => rust_i18n::t!("message.filter_path_failed", path = path),
+                };
+                write!(f, "{message}\nWin32 {status:#010x}")
             }
             Self::TimerExpired => write!(f, "a temporary permission expired during installation"),
             Self::PolicyChanged => write!(f, "installed filters changed since the last check"),
@@ -879,7 +893,7 @@ fn install_global_rules(
     if cfg.allow_windows_update {
         let svchost = std::path::PathBuf::from(r"C:\Windows\System32\svchost.exe");
         if svchost.is_file() {
-            let cond = FilterCondition::AppPath(svchost);
+            let cond = app_path::resolve(&svchost, FilterAction::Permit, Some("Windows Update"), None)?;
             for layer in &[
                 FWPM_LAYER_ALE_AUTH_CONNECT_V4,
                 FWPM_LAYER_ALE_AUTH_CONNECT_V6,
@@ -1249,11 +1263,16 @@ pub(crate) fn replace_app_filters(
     defaults: &GlobalRulesConfig,
     expected_ids: &HashSet<u64>,
 ) -> Result<(Vec<u64>, Vec<u64>), InstallError> {
-    use crate::wfp::condition::resolved_app_id;
-    let scopes = apps.iter().map(|app| Ok(match app_condition(app)? {
-        FilterCondition::AppPath(path) => FilterCondition::AppId(resolved_app_id(path)?),
-        cond => cond,
-    })).collect::<Result<Vec<_>, InstallError>>()?;
+    let mut missing = app_path::MissingBlocks::default();
+    let scopes = apps.iter().map(|app| {
+        // Revocation and expiry both arrive here as explicit blocks.
+        let action = if !app.is_enabled && app.explicit_block {
+            FilterAction::Block
+        } else {
+            FilterAction::Permit
+        };
+        app_condition(app, action, Some(&mut missing))
+    }).collect::<Result<Vec<_>, InstallError>>()?;
     let keys = app_keys(&scopes)?;
     let tx = engine.transaction_begin()?;
     let mut old = Vec::new();
@@ -1261,13 +1280,17 @@ pub(crate) fn replace_app_filters(
     let ids = engine.inspect_provider_filters(&PROVIDER_KEY, |entry| {
         // SAFETY: entry and all its buffers are live until the visitor returns.
         match unsafe { per_app_key(entry) } {
-            Ok(Some(key)) if keys.contains(&key) => old.push(filter::Filter::from_installed(entry)),
+            Ok(Some(key)) if keys.contains(&key) => {
+                missing.observe(key);
+                old.push(filter::Filter::from_installed(entry));
+            }
             Err(e) => error = Some(e),
             _ => {}
         }
     })?;
     if let Some(e) = error { return Err(e); }
     check_snapshot(&ids, expected_ids, true)?;
+    missing.check()?;
     for filter in &old { filter.delete(engine)?; }
     let mut added = Vec::new();
     let counts = install_per_app_filters_at(
@@ -1367,7 +1390,9 @@ unsafe fn per_app_key(
     unsafe { crate::wfp::condition::app_key(scope) }.map(Some).ok_or(invalid)
 }
 
-fn app_condition(app: &crate::profile::App) -> Result<FilterCondition, InstallError> {
+fn app_condition(
+    app: &crate::profile::App, action: FilterAction, pending: Option<&mut app_path::MissingBlocks>,
+) -> Result<FilterCondition, InstallError> {
     use crate::profile::AppKind;
     // Imported paths may contain %VAR%. Services use their own SID, not
     // the path of the host executable they share with other services.
@@ -1375,7 +1400,7 @@ fn app_condition(app: &crate::profile::App) -> Result<FilterCondition, InstallEr
         rule_name: app.path.display().to_string(), reason: reason.into(),
     };
     match app.kind() {
-        AppKind::File => Ok(FilterCondition::AppPath(app.resolved_path().into_owned())),
+        AppKind::File => app_path::resolve(&app.resolved_path(), action, None, pending),
         AppKind::Uwp => parse_sid_string(&app.path.to_string_lossy())
             .map(FilterCondition::PackageSid).ok_or_else(|| invalid("invalid package SID")),
         AppKind::Service => service_security_descriptor(&app.path.to_string_lossy())
@@ -1408,10 +1433,15 @@ fn install_per_app_filters_at(
 
         let scope = match prepared {
             Some(scopes) => scopes[index].clone(),
-            None => match app_condition(app) {
+            None => match app_condition(app, action, None) {
                 Ok(scope) => scope,
                 Err(e) if blocking => return Err(e),
-                Err(_) => {
+                Err(InstallError::AppPath { status, .. }) if defaults.is_some() => {
+                    // Full rebuild only. No layer for this permit was staged.
+                    counts.unavailable_permit(app, status);
+                    continue;
+                }
+                Err(InstallError::RuleScope { .. }) => {
                     counts.failed(if app.kind() == AppKind::Uwp {
                         format!("Invalid UWP SID `{}`", app.path.display())
                     } else {
@@ -1419,6 +1449,7 @@ fn install_per_app_filters_at(
                     });
                     continue;
                 }
+                Err(e) => return Err(e),
             },
         };
         let mut conds = vec![scope];
@@ -1432,11 +1463,11 @@ fn install_per_app_filters_at(
         let name = format!("{verb} {display}");
         let persistent = counts.filter_lifetime(app, action, persistent);
         let base_len = conds.len();
-        for (idx, layer) in layers.iter().enumerate() {
+        for layer in layers {
             let (weight, exception) = app_layer_plan(weight, layer, defaults);
             conds.truncate(base_len);
             conds.extend(exception);
-            let result = filter::add(
+            let installed = filter::add(
                 engine,
                 &name,
                 if blocking { APP_BLOCK_DESCRIPTION } else { APP_PERMIT_DESCRIPTION },
@@ -1447,25 +1478,9 @@ fn install_per_app_filters_at(
                 action,
                 persistent,
                 weight,
-            );
-            match result {
-                Ok(f) => {
-                    ids.push(f.runtime_id());
-                    counts.added += 1;
-                }
-                Err(WfpError::AppIdFromFileName(status))
-                    if idx == 0 && defaults.is_some() && prepared.is_none() && !blocking => {
-                    // Full rebuild only, before any layer for this permit was staged.
-                    counts.unavailable_permit(app, status);
-                    break;
-                }
-                Err(e) => {
-                    // A strict update propagates even the first failure.
-                    // Dropping the caller's transaction rolls back every
-                    // previously added layer instead of leaving a partial permit.
-                    return Err(e.into());
-                }
-            }
+            )?;
+            ids.push(installed.runtime_id());
+            counts.added += 1;
         }
     }
     Ok(counts)
@@ -1512,7 +1527,9 @@ impl PerAppCounts {
         {
             self.missing += 1;
         } else {
-            self.failed(format!("{}: {}", app.resolved_path().display(), WfpError::AppIdFromFileName(status)));
+            self.failed(InstallError::AppPath {
+                path: app.resolved_path().into_owned(), rule_name: None, status,
+            }.to_string());
         }
     }
 
@@ -1802,7 +1819,7 @@ fn is_single_rule_error(err: &InstallError) -> bool {
         err,
         InstallError::RuleParse { .. }
             | InstallError::RuleScope { .. }
-            | InstallError::Wfp(WfpError::AppIdFromFileName(_))
+            | InstallError::AppPath { .. }
     )
 }
 
@@ -1843,7 +1860,7 @@ fn rule_outcome(
     match result {
         Ok(n) => Ok(RuleInstall::Added(n)),
         Err(e) if !staged && matches!(action, FilterAction::Permit) && is_single_rule_error(&e) => {
-            Ok(RuleInstall::Failed(format!("{name}: {e}")))
+            Ok(RuleInstall::Failed(e.to_string()))
         }
         Err(e) => Err(e),
     }
@@ -1881,7 +1898,7 @@ fn install_one_rule(
             for tok in tokens {
                 match tok {
                     AppToken::Path(p) => {
-                        resolved.push(Some(FilterCondition::AppPath(p)));
+                        resolved.push(Some(app_path::resolve(&p, action, Some(&rule.name), None)?));
                     }
                     AppToken::Package(sid) => {
                         let bytes = parse_sid_string(&sid).ok_or_else(|| InstallError::RuleScope {
@@ -1904,18 +1921,6 @@ fn install_one_rule(
             resolved
         }
     };
-
-    // Pre-flight every app path so a rule referencing an uninstalled
-    // binary fails BEFORE any of its filters are buffered into the
-    // transaction - keeping each rule all-or-nothing. A partially
-    // installed BLOCK rule (some conditions dropped) could fail open,
-    // so atomicity matters here. Mirrors how install_per_app_filters
-    // validates the SID / service descriptor up front. Finding B.
-    for app in apps.iter().flatten() {
-        if let FilterCondition::AppPath(p) = app {
-            crate::wfp::condition::app_id_resolves(p)?;
-        }
-    }
 
     let mut count = 0u32;
     // Pair remote and local clauses POSITIONALLY (a zip), holding the
@@ -2370,7 +2375,9 @@ mod tests {
 
     #[test]
     fn missing_blocks_engine_failures_and_partly_staged_rules_are_fatal() {
-        let unavailable = || Err(InstallError::Wfp(WfpError::AppIdFromFileName(2)));
+        let unavailable = || Err(InstallError::AppPath {
+            path: PathBuf::from(r"C:\Apps\missing.exe"), rule_name: Some("test".into()), status: 2,
+        });
         assert!(matches!(
             rule_outcome("allow", FilterAction::Permit, false, unavailable()),
             Ok(RuleInstall::Failed(_))
@@ -2572,9 +2579,9 @@ mod tests {
             rule_name: "bad".into(),
             source: parse_err,
         }));
-        assert!(is_single_rule_error(&InstallError::Wfp(
-            WfpError::AppIdFromFileName(2), // ERROR_FILE_NOT_FOUND
-        )));
+        assert!(is_single_rule_error(&InstallError::AppPath {
+            path: PathBuf::from(r"C:\Apps\missing.exe"), rule_name: Some("test".into()), status: 2,
+        }));
 
         for fatal in [
             WfpError::FilterAdd(5),

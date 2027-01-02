@@ -282,6 +282,8 @@ includes_hosts = "システムホストプロセスが %{count} 件含まれて�
 blocked_notification = "ブロック：%{app}"
 elevate_offer_body = "保護の管理、ネットワークイベントの受信、接続確認の表示には管理者権限が必要です。\n\n今すぐ AskWall を管理者として再起動しますか？"
 filter_update_failed = "ポリシーを適用できませんでした。保護の状態と未適用の変更を確認してください。"
+filter_path_failed = "アプリのパスを確認できません。ファイルの場所とアクセス権を確認してください。\n%{path}"
+filter_rule_path_failed = "ルール「%{rule}」に指定されたアプリのパスを確認できません。ファイルの場所とアクセス権を確認してください。\n%{path}"
 
 # --- コンテキストメニュー ---
 [context]
