@@ -41,7 +41,9 @@ Choose **Settings** on the toolbar or in the tray menu, or press Ctrl+P. All thr
 
 By default, AskWall enables network alerts, silences them in full screen, enables single-click tray access and shows the publisher from a verified signature. In-app and file logging are both off by default.
 
-- **General** controls startup at sign-in, starting minimized and display language. The language follows Windows by default. You can also select one of nine languages. Saving a language change restarts AskWall.
+- **General → Start at sign-in** is off by default. Turn it on to start AskWall in the system tray when you sign in to Windows. If the tray is unavailable, the main window opens. Running `AskWall.exe` manually opens the main window or brings the existing window to the front. You may still see a permission prompt or first-time setup.
+- If **Start at sign-in** is already on and the main window still opens at sign-in, exit AskWall completely from the tray, then run `AskWall.exe` manually once from its original location. AskWall adds the sign-in argument only if the entry contains just the full path to that executable.
+- The display language in **General** follows Windows by default. You can also select one of nine languages. Saving a language change restarts AskWall.
 - **General** has two independent exit confirmations. While temporary access is active, only the setting for active timers applies. Otherwise, only the regular exit setting applies.
 - When protection is on and AskWall asks you to confirm exit, **Stay in tray** is selected by default if the tray is available. AskWall keeps running in the background. First-connection prompts still require enabled alerts, the necessary permissions and an eligible connection.
 - Choosing **Exit completely** while protection is on leaves existing network rules in effect and stops first-connection alerts. Temporary access may last past its deadline until you start AskWall again. If protection could not be verified, existing rules may still apply.

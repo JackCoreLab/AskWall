@@ -42,6 +42,7 @@ mod cli {
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
 
+    use askwall::gui::{Launch, startup::LOGIN_ARG};
     use askwall::install;
     use askwall::profile;
     use askwall::wfp::WfpEngine;
@@ -52,10 +53,7 @@ mod cli {
     /// rolled argparse + this enum is leaner than pulling in `clap`.
     #[derive(Debug, PartialEq, Eq)]
     pub enum Command {
-        /// No arguments — launch the GUI.
-        /// `force_show`: when true, override `start_minimized` and
-        /// show the window (used by the language-change restart).
-        Gui { force_show: bool },
+        Gui(Launch),
         /// `-h` / `--help` — print usage and exit 0.
         Help,
         /// `-install [path] [-temp] [-silent]`.
@@ -100,10 +98,11 @@ mod cli {
     pub fn parse_args(args: Vec<String>) -> Command {
         // args[0] is the program name; subcommand is args[1].
         if args.len() < 2 {
-            return Command::Gui { force_show: false };
+            return Command::Gui(Launch::Default);
         }
         match args[1].as_str() {
-            "--show" => Command::Gui { force_show: true },
+            "--show" => Command::Gui(Launch::Show),
+            LOGIN_ARG if args.len() == 2 => Command::Gui(Launch::SignIn),
             "-h" | "--help" => Command::Help,
             "-install" => parse_install_flags(&args[2..]),
             "-uninstall" => parse_uninstall_flags(&args[2..]),
@@ -204,13 +203,13 @@ mod cli {
         // parent-console attach so operation output reaches the
         // calling shell. Sending those messages to a log file
         // would surprise scripted callers who pipe stderr.
-        if matches!(parsed, Command::Gui { .. }) {
+        if matches!(parsed, Command::Gui(_)) {
             askwall::logging::init_debug_log();
         } else {
             attach_to_parent_console();
         }
         match parsed {
-            Command::Gui { force_show } => askwall::gui::run(default_profile_path(), force_show),
+            Command::Gui(launch) => askwall::gui::run(default_profile_path(), launch),
             Command::Help => {
                 print_usage();
                 ExitCode::from(0)
@@ -654,8 +653,11 @@ mod cli {
         }
 
         #[test]
-        fn no_args_launches_gui() {
-            assert_eq!(parse_args(args(&[])), Command::Gui { force_show: false });
+        fn gui_launch_distinguishes_shortcuts_restarts_and_sign_in() {
+            assert_eq!(parse_args(args(&[])), Command::Gui(Launch::Default));
+            assert_eq!(parse_args(args(&["--show"])), Command::Gui(Launch::Show));
+            assert_eq!(parse_args(args(&["--autostart"])), Command::Gui(Launch::SignIn));
+            assert!(matches!(parse_args(args(&["--autostart", "-install"])), Command::Error(_)));
         }
 
         #[test]

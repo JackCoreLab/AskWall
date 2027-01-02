@@ -78,7 +78,6 @@ const IDC_QUICK_THEME_LABEL: i32 = 916;
 // General
 const IDC_ALWAYSONTOP_CHK: i32 = 720;
 const IDC_LOADONSTARTUP_CHK: i32 = 721;
-const IDC_STARTMINIMIZED_CHK: i32 = 722;
 const IDC_SKIPUACWARNING_CHK: i32 = 723;
 const IDC_LANGUAGE: i32 = 725;
 // General: confirmations and tray
@@ -603,14 +602,12 @@ fn init_page(hwnd: HWND, template: u16, s: &Settings) {
         IDD_SETTINGS_GENERAL => {
             set_check(hwnd, IDC_ALWAYSONTOP_CHK, s.always_on_top);
             set_check(hwnd, IDC_LOADONSTARTUP_CHK, s.load_on_startup);
-            set_check(hwnd, IDC_STARTMINIMIZED_CHK, s.start_minimized);
             set_check(hwnd, IDC_SKIPUACWARNING_CHK, s.skip_uac_warning);
             populate_language_combo(hwnd, &s.language);
 
             set_text(hwnd, IDC_GRP_GENERAL_CONFIG, "rc_general.group_config");
             set_text(hwnd, IDC_ALWAYSONTOP_CHK, "rc_general.always_on_top");
             set_text(hwnd, IDC_LOADONSTARTUP_CHK, "rc_general.load_on_startup");
-            set_text(hwnd, IDC_STARTMINIMIZED_CHK, "rc_general.start_minimized");
             set_text(hwnd, IDC_SKIPUACWARNING_CHK, "rc_general.skip_uac");
             set_text(hwnd, IDC_GRP_LANGUAGE, "rc_general.group_language");
             set_text(hwnd, IDC_LBL_SELECT_LANGUAGE, "rc_general.select_language");
@@ -800,7 +797,6 @@ fn read_page(hwnd: HWND, template: u16, s: &mut Settings) {
         IDD_SETTINGS_GENERAL => {
             s.always_on_top = read_check(hwnd, IDC_ALWAYSONTOP_CHK);
             s.load_on_startup = read_check(hwnd, IDC_LOADONSTARTUP_CHK);
-            s.start_minimized = read_check(hwnd, IDC_STARTMINIMIZED_CHK);
             s.skip_uac_warning = read_check(hwnd, IDC_SKIPUACWARNING_CHK);
             s.language = read_language_combo(hwnd);
             s.confirm_exit = read_check(hwnd, IDC_CONFIRMEXIT_CHK);
@@ -1346,7 +1342,6 @@ mod tests {
             settings_proc(hwnd, msg, wp, LPARAM(Rc::as_ptr(&fixture.state) as isize));
             let general = select(hwnd, 0);
             set_check(general, IDC_LOADONSTARTUP_CHK, true);
-            set_check(general, IDC_STARTMINIMIZED_CHK, true);
             set_check(general, IDC_TRAYICONSINGLECLICK_CHK, true);
             SendDlgItemMessageW(general, IDC_LANGUAGE, CB_SETCURSEL, WPARAM(1), LPARAM(0));
             choose_theme(select(hwnd, 1), 2);
@@ -1366,7 +1361,7 @@ mod tests {
         initialize_controls();
         let initial = Settings {
             theme: ThemeMode::Light, language: String::new(),
-            load_on_startup: false, start_minimized: false, tray_single_click: false,
+            load_on_startup: false, tray_single_click: false,
             enable_notifications: true, notification_fullscreen_silent: false,
             exclude_custom: false, exclude_stealth: false, rule_allow_windows_update: false,
             blocklist_spy: BlocklistMode::Allow, log_path: "路径".repeat(700),
@@ -1374,7 +1369,7 @@ mod tests {
         };
         let expected = Settings {
             theme: ThemeMode::Dark, language: crate::languages::SUPPORTED[0].0.to_owned(),
-            load_on_startup: true, start_minimized: true, tray_single_click: true,
+            load_on_startup: true, tray_single_click: true,
             enable_notifications: false, notification_fullscreen_silent: true,
             exclude_custom: true, exclude_stealth: true, rule_allow_windows_update: true,
             ..initial.clone()

@@ -598,10 +598,10 @@ const WM_SAVE_COLUMN_LAYOUT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_A
 const TIMER_HASH_CHECK: usize = 9007;
 const HASH_CHECK_INTERVAL_MS: u32 = 10 * 60 * 1000;
 
-/// Register the window class, create the main window, show it.
+/// Register the window class and start the GUI session.
 /// Ownership of `app` is transferred into the window's
 /// `GWLP_USERDATA` and reclaimed on `WM_NCDESTROY`.
-pub fn create(app: Box<App>, force_show: bool) -> Result<HWND, String> {
+pub fn create(app: Box<App>, launch: super::Launch) -> Result<HWND, String> {
     unsafe {
         // ComCtl32 v6: tab/listview/status/toolbar/rebar all live in
         // comctl32 and need this initialiser before first use. The
@@ -638,11 +638,6 @@ pub fn create(app: Box<App>, force_show: bool) -> Result<HWND, String> {
             return Err("RegisterClassExW failed".into());
         }
 
-        // Pull `start_minimized` before consuming `app` so we can
-        // skip the SW_SHOW below and let the tray icon be the
-        // sole entry point on first paint.
-        let start_minimized = app.settings.borrow().start_minimized && !force_show;
-
         // Wrap the App in WndState and pass the raw pointer through
         // CreateWindowExW. Consumed by WM_NCCREATE; reclaimed by
         // WM_NCDESTROY.
@@ -672,35 +667,25 @@ pub fn create(app: Box<App>, force_show: bool) -> Result<HWND, String> {
             return Err("CreateWindowExW failed".into());
         }
 
-        // Restore the saved window position + size before the window is
-        // shown, so it appears where the user left it instead of at the
-        // system default. No-op when nothing valid was saved (fresh
-        // install) — the show block below then uses CW_USEDEFAULT.
-        // Mirrors upstream simplewall `_r_window_restoreposition`
-        // (main.c:2201). When starting minimized we still set the normal
-        // rect (so a later restore-from-tray lands in the right spot) but
-        // keep the window hidden.
-        restore_window_placement(hwnd, start_minimized);
-
-        // Tray icon is added during WM_CREATE so it's already
-        // registered by the time we either show or hide the
-        // window — keeps "Start minimized" honest (the user
-        // sees the tray icon as soon as the process is up).
         let state = state_ref(hwnd).ok_or("Missing main window state")?;
-        if start_minimized && state.tray_added.get() {
-            // Don't paint the main window — the tray icon is
-            // the only entry point until the user clicks it.
-            // No SW_SHOW means the window never lands on the
-            // taskbar in the first place.
-            let _ = UpdateWindow(hwnd);
-        } else {
-            let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = UpdateWindow(hwnd);
-        }
+        present_on_launch(hwnd, launch, state.tray_added.get());
         // Starting hidden still needs the same checks. Never wait for a paint
         // message (or for a tray click) to start protecting a saved profile.
         start_session(hwnd, state)?;
         Ok(hwnd)
+    }
+}
+
+fn present_on_launch(hwnd: HWND, launch: super::Launch, tray_ready: bool) {
+    // WM_CREATE has already tried to add the tray icon. Decide before
+    // restoring placement, which can itself reveal a maximized window.
+    let tray_only = launch == super::Launch::SignIn && tray_ready;
+    restore_window_placement(hwnd, tray_only);
+    if !tray_only {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = UpdateWindow(hwnd);
+        }
     }
 }
 
@@ -1264,11 +1249,7 @@ unsafe extern "system" fn wnd_proc(
             if let Some(state) = unsafe { state_ref(hwnd) } {
                 let tcm = state.taskbar_created_msg.get();
                 if tcm != 0 && msg == tcm {
-                    state.tray_added.set(false);
-                    let active = state.protection.get();
-                    if super::tray::add(hwnd, active) {
-                        state.tray_added.set(true);
-                    }
+                    refresh_tray(hwnd, state);
                     return LRESULT(0);
                 }
             }
@@ -1343,7 +1324,7 @@ fn on_create(hwnd: HWND) -> Result<(), String> {
     initialize_protection_and_events(hwnd, state);
 
     // Publish the observed state before any full-file reads. The tray is
-    // also the only visible surface for a minimized sign-in launch.
+    // also the only visible surface for a sign-in launch.
     state.taskbar_created_msg.set(super::tray::taskbar_created_message());
     state.tray_added.set(super::tray::add(hwnd, state.protection.get()));
     Ok(())
@@ -1592,6 +1573,18 @@ fn publish_filter_probe(
     }
 }
 
+fn refresh_tray(hwnd: HWND, state: &WndState) {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+    // Explorer may already have the icon when TaskbarCreated arrives.
+    // update tries MODIFY before ADD so a duplicate won't reveal the GUI.
+    let ready = super::tray::update(hwnd, state.protection.get());
+    state.tray_added.set(ready);
+    if !ready && !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        super::window_state::show(hwnd);
+    }
+}
+
 /// Swap the window's title-bar icon between the active (color)
 /// and inactive (monochrome) forms whenever filter state
 /// changes. Mirrors upstream simplewall's "fire icon goes gray
@@ -1625,7 +1618,7 @@ fn update_titlebar_icon(hwnd: HWND, active: bool) {
     // title bar so both surfaces tell the same story.
     if let Some(state) = unsafe { state_ref(hwnd) } {
         if state.tray_added.get() {
-            super::tray::update(hwnd, state.protection.get());
+            refresh_tray(hwnd, state);
         }
     }
 }
@@ -7216,10 +7209,10 @@ fn on_exit(hwnd: HWND) {
 /// strand the window off-screen. No-op when nothing valid is saved (fresh
 /// install) — the caller's show path then uses the system default.
 ///
-/// `start_minimized` keeps the window hidden (only the normal restored
+/// `tray_only` keeps the window hidden (only the normal restored
 /// rect is set, for a later restore-from-tray) instead of showing it.
 /// Mirrors upstream simplewall `_r_window_restoreposition` (main.c:2201).
-fn restore_window_placement(hwnd: HWND, start_minimized: bool) {
+fn restore_window_placement(hwnd: HWND, tray_only: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{
         SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SetWindowPlacement, WINDOWPLACEMENT,
     };
@@ -7250,7 +7243,7 @@ fn restore_window_placement(hwnd: HWND, start_minimized: bool) {
     };
     clamp_rect_to_work_area(&mut rect);
 
-    let show = if start_minimized {
+    let show = if tray_only {
         super::window_state::remember_hidden(hwnd, maximized);
         SW_HIDE
     } else if maximized {
@@ -7268,7 +7261,7 @@ fn restore_window_placement(hwnd: HWND, start_minimized: bool) {
     };
     match unsafe { SetWindowPlacement(hwnd, &wp) } {
         Ok(()) => eprintln!(
-            "amwall: window placement: restored {}x{} at ({},{}) maximized={maximized} start_minimized={start_minimized}",
+            "AskWall: window placement: restored {}x{} at ({},{}) maximized={maximized} tray_only={tray_only}",
             rect.right - rect.left,
             rect.bottom - rect.top,
             rect.left,

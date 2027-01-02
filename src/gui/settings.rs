@@ -175,7 +175,6 @@ pub struct Settings {
 
     // ---- Settings → General ----
     pub load_on_startup: bool,
-    pub start_minimized: bool,
     pub skip_uac_warning: bool,
     /// Selected language code (e.g. "en", "ru"). Empty = system default.
     pub language: String,
@@ -315,7 +314,6 @@ impl Default for Settings {
             view_type: ViewType::Details,
             icon_size: IconSize::Small,
             load_on_startup: false,
-            start_minimized: false,
             skip_uac_warning: false,
             language: String::new(),
             font_face: String::new(),
@@ -564,7 +562,6 @@ impl Settings {
         kv_str(&mut buf, "view_type", self.view_type.as_str());
         kv_str(&mut buf, "icon_size", self.icon_size.as_str());
         kv(&mut buf, "load_on_startup", self.load_on_startup);
-        kv(&mut buf, "start_minimized", self.start_minimized);
         kv(&mut buf, "skip_uac_warning", self.skip_uac_warning);
         kv_str(&mut buf, "language", &self.language);
         kv_str(&mut buf, "font_face", &self.font_face);
@@ -859,7 +856,6 @@ fn apply_kv(s: &mut Settings, key: &str, value: &str) {
         "show_search_bar" => s.show_search_bar = b,
         "show_filenames_only" => s.show_filenames_only = b,
         "load_on_startup" => s.load_on_startup = b,
-        "start_minimized" => s.start_minimized = b,
         "window_maximized" => s.window_maximized = b,
         "skip_uac_warning" => s.skip_uac_warning = b,
         "confirm_exit" => s.confirm_exit = b,
@@ -1189,18 +1185,24 @@ mod tests {
         assert!(fresh.exclude_stealth && fresh.exclude_classify_allow);
         assert!(fresh.confirm_log_clear && fresh.confirm_exit && fresh.confirm_exit_timer);
         assert!(!fresh.enable_log && !fresh.enable_ui_log && !fresh.filters_active_persisted);
-        assert!(!fresh.skip_uac_warning && !fresh.load_on_startup && !fresh.start_minimized);
+        assert!(!fresh.skip_uac_warning && !fresh.load_on_startup);
         assert!(fresh.rule_block_outbound && fresh.rule_block_inbound && fresh.rule_allow_loopback);
         assert!(fresh.install_boottime_filters && fresh.use_hashes && fresh.use_stealth_mode);
-        std::fs::write(&path, "language=en\nenable_notifications=false\nnotification_timeout=30\n").unwrap();
+        std::fs::write(
+            &path,
+            "language=en\nstart_minimized=true\nenable_notifications=false\nnotification_timeout=30\n",
+        ).unwrap();
         let previous = Settings::try_load(&path).unwrap();
+        assert!(!previous.load_on_startup);
         assert!(!previous.tray_single_click && !previous.use_certificates && previous.enable_log);
         assert!(!previous.enable_notifications && !previous.notification_fullscreen_silent);
         assert!(!previous.exclude_blocklist && !previous.exclude_custom);
         assert!(!previous.exclude_stealth && !previous.exclude_classify_allow);
         previous.save(&path).unwrap();
         assert_eq!(Settings::try_load(&path).unwrap(), previous);
-        assert!(!std::fs::read_to_string(&path).unwrap().contains("notification_timeout"));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("notification_timeout"));
+        assert!(!saved.contains("start_minimized"));
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_file(crate::storage::backup_path(&path)).unwrap();
         std::fs::remove_dir(dir).unwrap();
@@ -1255,11 +1257,13 @@ mod tests {
         let path = dir.join("settings_unknown.txt");
         std::fs::write(
             &path,
-            "always_on_top=true\nfuture_setting=banana\nshow_search_bar=false\n",
+            "always_on_top=true\nfuture_setting=banana\nload_on_startup=true\n\
+             start_minimized=false\nshow_search_bar=false\n",
         )
         .unwrap();
         let s = Settings::load(&path);
         assert!(s.always_on_top);
+        assert!(s.load_on_startup);
         assert!(!s.show_search_bar);
         let _ = std::fs::remove_file(&path);
     }

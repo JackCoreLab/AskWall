@@ -110,14 +110,36 @@ fn protection_status_key(active: Option<bool>) -> &'static str {
     }
 }
 
-/// Entry point invoked from `main.rs` when no CLI subcommand is given.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Launch {
+    /// A shortcut or the existing task, which starts without arguments.
+    Default,
+    /// An explicit request to open the GUI, including a language restart.
+    Show,
+    SignIn,
+}
+
+impl Launch {
+    fn elevated_arg(self) -> &'static str {
+        match self {
+            Self::SignIn => startup::LOGIN_ARG,
+            Self::Default | Self::Show => "--show",
+        }
+    }
+
+    fn resolve(self, admin: bool, take_login: impl FnOnce() -> bool) -> Self {
+        if self == Self::Default && admin && take_login() { Self::SignIn } else { self }
+    }
+}
+
+/// Entry point invoked from `main.rs` for GUI launches.
 /// Owns the lifetime of the `App` and drives the standard Win32
 /// message loop until `WM_QUIT`.
 ///
 /// `default_profile_path` is the same `%APPDATA%\AskWall\profile.xml`
 /// path the CLI uses; if the file isn't present yet, the GUI starts
 /// with an empty `Profile`.
-pub fn run(default_profile_path: PathBuf, force_show: bool) -> ExitCode {
+pub fn run(default_profile_path: PathBuf, launch: Launch) -> ExitCode {
     // Log elevation up front so the user can tell at a glance
     // whether filter-management actions will succeed (admin) or
     // bounce off ERROR_ACCESS_DENIED (user-mode). `IsUserAnAdmin`
@@ -137,7 +159,8 @@ pub fn run(default_profile_path: PathBuf, force_show: bool) -> ExitCode {
         v
     };
 
-    if single_instance::try_activate(admin) {
+    let launch = launch.resolve(admin, || single_instance::LOGIN_HANDOFF.take());
+    if single_instance::handle_existing(admin, launch) {
         return ExitCode::SUCCESS;
     }
 
@@ -154,7 +177,12 @@ pub fn run(default_profile_path: PathBuf, force_show: bool) -> ExitCode {
     let skipuac_registered = crate::skipuac::is_registered();
     let mut skipuac_failed = false;
     if !admin && skipuac_registered {
-        match crate::skipuac::run_via_task() {
+        let task = if launch == Launch::SignIn {
+            single_instance::LOGIN_HANDOFF.run(crate::skipuac::run_via_task)
+        } else {
+            crate::skipuac::run_via_task()
+        };
+        match task {
             Ok(()) => {
                 eprintln!("AskWall: relaunching elevated via skipuac task; exiting unelevated copy");
                 return ExitCode::from(0);
@@ -192,7 +220,7 @@ pub fn run(default_profile_path: PathBuf, force_show: bool) -> ExitCode {
     // on every launch and would make the Skip-UAC feature — whose whole
     // purpose is to obtain rights *without* a prompt — meaningless.
     if should_offer_elevation(admin, skipuac_registered, skipuac_failed) && offer_elevation() {
-        match relaunch_self_elevated(force_show) {
+        match relaunch_self_elevated(launch) {
             Ok(()) => {
                 eprintln!("AskWall: relaunched elevated; exiting unelevated copy");
                 return ExitCode::from(0);
@@ -208,7 +236,7 @@ pub fn run(default_profile_path: PathBuf, force_show: bool) -> ExitCode {
 
     // Acquire only after the elevation handoff so the unelevated launcher
     // cannot prevent its elevated replacement from starting.
-    let instance_guard = match single_instance::acquire(admin) {
+    let instance_guard = match single_instance::acquire(admin, launch) {
         Ok(Some(guard)) => guard,
         Ok(None) => return ExitCode::SUCCESS,
         Err(error) => {
@@ -275,6 +303,14 @@ pub fn run(default_profile_path: PathBuf, force_show: bool) -> ExitCode {
         }
     };
 
+    // An existing Run command without arguments is indistinguishable from a
+    // double-click. Update only this installation's entry for the next sign-in.
+    if settings.load_on_startup && launch != Launch::SignIn {
+        if let Err(error) = startup::upgrade_login_entry() {
+            eprintln!("AskWall: cannot update sign-in command: {error}");
+        }
+    }
+
     let app = Box::new(App {
         profile: std::cell::RefCell::new(profile),
         profile_path: std::cell::RefCell::new(default_profile_path),
@@ -283,7 +319,7 @@ pub fn run(default_profile_path: PathBuf, force_show: bool) -> ExitCode {
         settings_path: std::cell::RefCell::new(settings_path),
     });
 
-    let hwnd = match main_window::create(app, force_show) {
+    let hwnd = match main_window::create(app, launch) {
         Ok(h) => h,
         Err(e) => {
             eprintln!("AskWall: failed to create main window: {e}");
@@ -601,7 +637,7 @@ fn offer_elevation() -> bool {
 /// forwards the child's exit code because the caller needs the result,
 /// the GUI hands over and quits immediately — waiting would leave a
 /// dead unelevated process pinned for the entire session.
-fn relaunch_self_elevated(force_show: bool) -> Result<(), String> {
+fn relaunch_self_elevated(launch: Launch) -> Result<(), String> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -610,9 +646,7 @@ fn relaunch_self_elevated(force_show: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
     let exe_w = wide(&exe.to_string_lossy());
     let verb = wide("runas");
-    // Preserve `--show` so an explicitly-shown window stays shown; any
-    // other argv means we are not on the GUI path at all.
-    let params = wide(if force_show { "--show" } else { "" });
+    let params = wide(launch.elevated_arg());
 
     let mut sei = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -638,7 +672,20 @@ fn relaunch_self_elevated(force_show: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::should_offer_elevation;
+    use super::{Launch, should_offer_elevation, startup};
+
+    #[test]
+    fn gui_launch_preserves_intent_across_elevation() {
+        let unexpected = || panic!("only the elevated no-argument task may take a login request");
+        assert_eq!(Launch::Default.resolve(false, unexpected), Launch::Default);
+        assert_eq!(Launch::Default.resolve(true, || false), Launch::Default);
+        assert_eq!(Launch::Default.resolve(true, || true), Launch::SignIn);
+        assert_eq!(Launch::Show.resolve(true, unexpected), Launch::Show);
+        assert_eq!(Launch::SignIn.resolve(true, unexpected), Launch::SignIn);
+        assert_eq!(Launch::Default.elevated_arg(), "--show");
+        assert_eq!(Launch::Show.elevated_arg(), "--show");
+        assert_eq!(Launch::SignIn.elevated_arg(), startup::LOGIN_ARG);
+    }
 
     #[test]
     fn restart_destroys_the_old_window_before_a_replacement_is_requested() {

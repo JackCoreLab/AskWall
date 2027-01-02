@@ -7,12 +7,82 @@ use windows::Win32::Foundation::{
     BOOL, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, WAIT_ABANDONED,
     WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
 };
-use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, OpenEventW, ReleaseMutex,
+    SYNCHRONIZATION_SYNCHRONIZE, SetEvent, WaitForSingleObject,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, ChangeWindowMessageFilterEx, EnumWindows, GetPropW,
     GetWindowThreadProcessId, MSGFLT_ALLOW, PostMessageW, RegisterWindowMessageW, SetPropW,
 };
 use windows::core::{PCWSTR, w};
+
+use super::Launch;
+
+// The existing scheduled task starts the GUI without command-line arguments.
+// Transfer only a one-shot window preference within this logon session. No
+// task arguments, executable paths or authorization decisions cross here.
+pub(super) const LOGIN_HANDOFF: LoginHandoff = LoginHandoff {
+    request: w!(r"Local\AskWall.SignIn.Request"),
+    received: w!(r"Local\AskWall.SignIn.Received"),
+};
+
+struct Event(HANDLE);
+
+impl Drop for Event {
+    fn drop(&mut self) {
+        unsafe { let _ = CloseHandle(self.0); }
+    }
+}
+
+impl Event {
+    fn create(name: PCWSTR, manual_reset: bool, signaled: bool) -> Option<(Self, bool)> {
+        let event = Self(unsafe { CreateEventW(None, manual_reset, signaled, name) }.ok()?);
+        Some((event, unsafe { GetLastError() } == ERROR_ALREADY_EXISTS))
+    }
+
+    fn wait(&self, millis: u32) -> bool {
+        unsafe { WaitForSingleObject(self.0, millis) == WAIT_OBJECT_0 }
+    }
+}
+
+pub(super) struct LoginHandoff {
+    request: PCWSTR,
+    received: PCWSTR,
+}
+
+impl LoginHandoff {
+    pub(super) fn run<E>(&self, start: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+        // Only the exiting launcher waits. Concurrent sign-in requests share
+        // the acknowledgement so a second task won't reveal the first GUI.
+        const TIMEOUT: u32 = 8_000;
+        let Some((received, pending)) = Event::create(self.received, true, false) else {
+            return start();
+        };
+        if pending {
+            return if received.wait(TIMEOUT) { Ok(()) } else { start() };
+        }
+        // Publish last. Auto-reset gives the request to just one GUI. Keep
+        // both handles alive until it responds, the task fails or we time out.
+        let Some((_request, false)) = Event::create(self.request, false, true) else {
+            return start();
+        };
+        start()?;
+        received.wait(TIMEOUT);
+        Ok(())
+    }
+
+    pub(super) fn take(&self) -> bool {
+        unsafe {
+            let Ok(handle) = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, self.request) else { return false };
+            let request = Event(handle);
+            if !request.wait(0) { return false; }
+            let Ok(handle) = OpenEventW(EVENT_MODIFY_STATE, false, self.received) else { return false };
+            let received = Event(handle);
+            SetEvent(received.0).is_ok()
+        }
+    }
+}
 
 pub(super) fn activation_message() -> u32 {
     static MESSAGE: OnceLock<u32> = OnceLock::new();
@@ -43,11 +113,7 @@ unsafe extern "system" fn find_window(hwnd: HWND, data: LPARAM) -> BOOL {
 
 /// Call before elevation prompts/tasks so an ordinary shortcut can reveal the
 /// already-running elevated GUI without producing another UAC prompt.
-pub(super) fn try_activate(elevated: bool) -> bool {
-    let message = activation_message();
-    if message == 0 {
-        return false;
-    }
+pub(super) fn handle_existing(elevated: bool, launch: Launch) -> bool {
     let mut search = Search {
         elevated,
         window: HWND::default(),
@@ -58,15 +124,22 @@ pub(super) fn try_activate(elevated: bool) -> bool {
             Some(find_window),
             LPARAM(&mut search as *mut Search as isize),
         );
-        if search.window.0 == 0 {
-            return false;
-        }
+    }
+    handle_window(search.window, launch)
+}
+
+fn handle_window(window: HWND, launch: Launch) -> bool {
+    if window.0 == 0 { return false; }
+    if launch == Launch::SignIn { return true; }
+    let message = activation_message();
+    if message == 0 { return false; }
+    unsafe {
         let mut pid = 0;
-        GetWindowThreadProcessId(search.window, Some(&mut pid));
+        GetWindowThreadProcessId(window, Some(&mut pid));
         if pid != 0 {
             let _ = AllowSetForegroundWindow(pid);
         }
-        PostMessageW(search.window, message, WPARAM(0), LPARAM(0)).is_ok()
+        PostMessageW(window, message, WPARAM(0), LPARAM(0)).is_ok()
     }
 }
 
@@ -109,14 +182,14 @@ impl InstanceGuard {
 
 /// Acquire after the elevation handoff, before reading/writing the profile or
 /// starting WFP/ETW. Keep the returned guard alive for the complete message loop.
-/// None means that the existing process was activated and this launch can exit.
-pub(super) fn acquire(elevated: bool) -> Result<Option<InstanceGuard>, String> {
+/// None means an existing process handled this launch.
+pub(super) fn acquire(elevated: bool, launch: Launch) -> Result<Option<InstanceGuard>, String> {
     let name = if elevated {
         w!("Local\\AskWall.Gui.Elevated.35AAB182-BC0A-4360-9731-5A3AA2F69C8B")
     } else {
         w!("Local\\AskWall.Gui.User.35AAB182-BC0A-4360-9731-5A3AA2F69C8B")
     };
-    acquire_named(name, || try_activate(elevated))
+    acquire_named(name, || handle_existing(elevated, launch))
 }
 
 fn acquire_named(
@@ -182,6 +255,48 @@ mod tests {
                 .as_nanos(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         ))
+    }
+
+    #[test]
+    fn login_handoff_is_consumed_once_and_discarded_on_failure() {
+        let request_name = private_mutex_name();
+        let received_name = private_mutex_name();
+        let handoff = LoginHandoff {
+            request: PCWSTR(request_name.as_ptr()),
+            received: PCWSTR(received_name.as_ptr()),
+        };
+        assert!(!handoff.take());
+        assert_eq!(handoff.run(|| Err("task failed")), Err("task failed"));
+        assert!(!handoff.take());
+        handoff.run(|| {
+            assert!(handoff.take());
+            assert!(!handoff.take());
+            let duplicate: Result<(), ()> = handoff.run(|| panic!("second task started"));
+            duplicate
+        }).unwrap();
+        assert!(!handoff.take());
+    }
+
+    #[test]
+    fn login_leaves_an_existing_window_alone_and_shortcuts_activate_it() {
+        use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW};
+        assert!(!handle_window(HWND::default(), Launch::SignIn));
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0), w!("STATIC"), w!("AskWall launch test"),
+                WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, HWND::default(), HMENU::default(), None, None,
+            );
+            assert_ne!(hwnd.0, 0);
+            let id = activation_message();
+            assert_ne!(id, 0);
+            let mut msg = MSG::default();
+            for launch in [Launch::SignIn, Launch::Default, Launch::Show] {
+                assert!(handle_window(hwnd, launch));
+                let posted = PeekMessageW(&mut msg, hwnd, id, id, PM_REMOVE).as_bool();
+                assert_eq!(posted, launch != Launch::SignIn);
+            }
+            DestroyWindow(hwnd).unwrap();
+        }
     }
 
     fn assert_waiter_takes_over(abandon: bool) {

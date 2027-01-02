@@ -1,145 +1,161 @@
-// amwall — "Load on system startup" registry plumbing.
+// AskWall — per-user startup at sign-in.
 // Copyright (C) 2026  amwall contributors. Licensed GPL-3.0-or-later.
-//
-// Settings → General → "Load on system startup" writes
-// `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`
-// with `amwall` = "<full exe path>" (REG_SZ). Explorer reads this
-// hive at user logon and launches every entry. Per-user (HKCU)
-// rather than per-machine (HKLM) so we never need elevation just
-// to flip the toggle — the firewall itself still requires admin
-// to install filters, but that's a separate runtime concern.
-//
-// Match upstream simplewall's behaviour: the value is the literal
-// exe path with no wrapping quotes (Explorer handles paths with
-// spaces correctly via its own argv parser). On disable, we delete
-// the value entirely rather than blanking it, so a clean uninstall
-// of amwall doesn't leave a dangling registry footprint.
 
 #![cfg(windows)]
 
+use std::ffi::{OsStr, OsString};
 use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
 
-use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
-    RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, w};
 
-use super::wide;
+pub const LOGIN_ARG: &str = "--autostart";
 
-/// Subkey path under HKCU. Same hive Explorer reads for "Run on
-/// logon" entries.
-const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_SUBKEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE_NAME: PCWSTR = w!("AskWall");
 
-/// Value name we register under `Run`. Distinct from upstream
-/// simplewall's "simplewall" entry so the two can coexist on a
-/// machine where the user is migrating between them.
-const RUN_VALUE_NAME: &str = "AskWall";
+fn reg_sz(value: &OsStr) -> Vec<u8> {
+    value.encode_wide().chain([0]).flat_map(u16::to_le_bytes).collect()
+}
 
-/// Toggle the auto-start registry entry. `enabled = true` writes
-/// the current exe path; `enabled = false` deletes the value
-/// (idempotent — deleting a missing value is treated as success).
+fn quoted_path(exe: &Path) -> OsString {
+    let mut value = OsString::from("\"");
+    value.push(exe);
+    value.push("\"");
+    value
+}
+
+fn login_command(exe: &Path) -> Vec<u8> {
+    let mut command = quoted_path(exe);
+    command.push(" ");
+    command.push(LOGIN_ARG);
+    reg_sz(&command)
+}
+
+fn edit_run_value(
+    access: REG_SAM_FLAGS,
+    missing_ok: bool,
+    edit: impl FnOnce(HKEY) -> WIN32_ERROR,
+) -> io::Result<()> {
+    let mut key = HKEY::default();
+    let mut status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, access, &mut key) };
+    if status == ERROR_SUCCESS {
+        status = edit(key);
+        unsafe { let _ = RegCloseKey(key); }
+    }
+    if status == ERROR_SUCCESS || (missing_ok && status == ERROR_FILE_NOT_FOUND) {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(status.0 as i32))
+    }
+}
+
+fn write_command(key: HKEY, data: &[u8]) -> WIN32_ERROR {
+    unsafe { RegSetValueExW(key, RUN_VALUE_NAME, 0, REG_SZ, Some(data)) }
+}
+
 pub fn set_load_on_startup(enabled: bool) -> io::Result<()> {
     if enabled {
-        write_run_entry()
+        let command = login_command(&std::env::current_exe()?);
+        edit_run_value(KEY_SET_VALUE, false, |key| write_command(key, &command))
     } else {
-        delete_run_entry()
+        edit_run_value(KEY_SET_VALUE, true, |key| unsafe { RegDeleteValueW(key, RUN_VALUE_NAME) })
     }
 }
 
-fn write_run_entry() -> io::Result<()> {
+/// Only replace this executable's original path-only value. Compare all UTF-16
+/// bytes, including the terminator, so arguments and malformed values survive.
+fn upgrade_legacy(
+    exe: &Path,
+    status: WIN32_ERROR,
+    kind: REG_VALUE_TYPE,
+    data: &[u8],
+    write: impl FnOnce(&[u8]) -> WIN32_ERROR,
+) -> WIN32_ERROR {
+    if status == ERROR_FILE_NOT_FOUND || status == ERROR_MORE_DATA {
+        return ERROR_SUCCESS;
+    }
+    if status != ERROR_SUCCESS { return status; }
+    if kind == REG_SZ && (data == reg_sz(exe.as_os_str()) || data == reg_sz(&quoted_path(exe))) {
+        return write(&login_command(exe));
+    }
+    ERROR_SUCCESS
+}
+
+pub fn upgrade_login_entry() -> io::Result<()> {
     let exe = std::env::current_exe()?;
-    let exe_str = exe.display().to_string();
-
-    let subkey = wide(RUN_SUBKEY);
-    let value_name = wide(RUN_VALUE_NAME);
-    // REG_SZ data must include the trailing null wide char that
-    // wide() already appends.
-    let data_w = wide(&exe_str);
-    // Treat as raw byte slice for RegSetValueExW (it asks for
-    // cbData in bytes).
-    let data_bytes: &[u8] = unsafe {
-        std::slice::from_raw_parts(
-            data_w.as_ptr() as *const u8,
-            data_w.len() * std::mem::size_of::<u16>(),
-        )
-    };
-
-    let mut hkey = HKEY::default();
-    let status = unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey.as_ptr()),
-            0,
-            KEY_SET_VALUE,
-            &mut hkey,
-        )
-    };
-    if status.is_err() {
-        return Err(io::Error::other(format!(
-            "RegOpenKeyExW(Run) failed: {status:?}"
-        )));
-    }
-
-    let result = unsafe {
-        RegSetValueExW(
-            hkey,
-            PCWSTR(value_name.as_ptr()),
-            0,
-            REG_SZ,
-            Some(data_bytes),
-        )
-    };
-
-    unsafe {
-        let _ = RegCloseKey(hkey);
-    }
-
-    if result.is_err() {
-        return Err(io::Error::other(format!(
-            "RegSetValueExW(AskWall) failed: {result:?}"
-        )));
-    }
-    Ok(())
+    // Two quotes and one NUL are the longest possible addition to a legacy path.
+    let mut data = vec![0u8; (exe.as_os_str().encode_wide().count() + 3) * size_of::<u16>()];
+    let mut size = data.len() as u32;
+    let mut kind = REG_VALUE_TYPE::default();
+    edit_run_value(KEY_QUERY_VALUE | KEY_SET_VALUE, true, |key| {
+        let status = unsafe {
+            RegQueryValueExW(key, RUN_VALUE_NAME, None, Some(&mut kind), Some(data.as_mut_ptr()), Some(&mut size))
+        };
+        data.truncate(size as usize);
+        upgrade_legacy(&exe, status, kind, &data, |bytes| write_command(key, bytes))
+    })
 }
 
-fn delete_run_entry() -> io::Result<()> {
-    let subkey = wide(RUN_SUBKEY);
-    let value_name = wide(RUN_VALUE_NAME);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
+    use windows::Win32::System::Registry::REG_EXPAND_SZ;
 
-    let mut hkey = HKEY::default();
-    let status = unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(subkey.as_ptr()),
-            0,
-            KEY_SET_VALUE,
-            &mut hkey,
-        )
-    };
-    if status.is_err() {
-        // Subkey doesn't exist → nothing to delete.
-        if status == ERROR_FILE_NOT_FOUND {
-            return Ok(());
+    const EXE: &str = r"C:\用户\My Apps\AskWall.exe";
+
+    #[test]
+    fn login_command_quotes_the_whole_path_and_adds_one_argument() {
+        let expected = reg_sz(OsStr::new(r#""C:\用户\My Apps\AskWall.exe" --autostart"#));
+        assert_eq!(login_command(Path::new(EXE)), expected);
+        for old in [EXE, r#""C:\用户\My Apps\AskWall.exe""#] {
+            let mut written = None;
+            let status = upgrade_legacy(Path::new(EXE), ERROR_SUCCESS, REG_SZ, &reg_sz(OsStr::new(old)), |bytes| {
+                written = Some(bytes.to_vec());
+                ERROR_SUCCESS
+            });
+            assert_eq!(status, ERROR_SUCCESS);
+            assert_eq!(written.as_ref(), Some(&expected));
         }
-        return Err(io::Error::other(format!(
-            "RegOpenKeyExW(Run) failed: {status:?}"
-        )));
     }
 
-    let result = unsafe { RegDeleteValueW(hkey, PCWSTR(value_name.as_ptr())) };
-
-    unsafe {
-        let _ = RegCloseKey(hkey);
+    #[test]
+    fn login_upgrade_leaves_other_commands_and_malformed_values_alone() {
+        let exe = Path::new(EXE);
+        let untouched = |_: &[u8]| -> WIN32_ERROR { panic!("unexpected write") };
+        for value in [
+            "", r"C:\Other\AskWall.exe", r"C:\用户\My Apps\askwall.exe",
+            r"C:\用户\My Apps\AskWall.exe ", r"C:\用户\My Apps\AskWall.exe --autostart",
+            r#""C:\用户\My Apps\AskWall.exe" --autostart"#, r#""C:\用户\My Apps\AskWall.exe" --other"#,
+        ] {
+            let data = reg_sz(OsStr::new(value));
+            assert_eq!(upgrade_legacy(exe, ERROR_SUCCESS, REG_SZ, &data, untouched), ERROR_SUCCESS);
+        }
+        let mut data = reg_sz(exe.as_os_str());
+        assert_eq!(upgrade_legacy(exe, ERROR_SUCCESS, REG_EXPAND_SZ, &data, untouched), ERROR_SUCCESS);
+        for len in [data.len() - 2, data.len() - 1] {
+            assert_eq!(upgrade_legacy(exe, ERROR_SUCCESS, REG_SZ, &data[..len], untouched), ERROR_SUCCESS);
+        }
+        data.extend_from_slice(&[0, 0]);
+        assert_eq!(upgrade_legacy(exe, ERROR_SUCCESS, REG_SZ, &data, untouched), ERROR_SUCCESS);
     }
 
-    // Treat "value not found" as success — caller's intent
-    // ("not auto-starting") is already true.
-    if result.is_err() && result != ERROR_FILE_NOT_FOUND {
-        return Err(io::Error::other(format!(
-            "RegDeleteValueW(AskWall) failed: {result:?}"
-        )));
+    #[test]
+    fn login_upgrade_skips_missing_or_long_values_and_reports_failures() {
+        let exe = Path::new(EXE);
+        let data = reg_sz(exe.as_os_str());
+        let untouched = |_: &[u8]| -> WIN32_ERROR { panic!("unexpected write") };
+        for status in [ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA] {
+            assert_eq!(upgrade_legacy(exe, status, REG_SZ, &data, untouched), ERROR_SUCCESS);
+        }
+        assert_eq!(upgrade_legacy(exe, ERROR_ACCESS_DENIED, REG_SZ, &data, untouched), ERROR_ACCESS_DENIED);
+        assert_eq!(upgrade_legacy(exe, ERROR_SUCCESS, REG_SZ, &data, |_| ERROR_ACCESS_DENIED), ERROR_ACCESS_DENIED);
     }
-    Ok(())
 }

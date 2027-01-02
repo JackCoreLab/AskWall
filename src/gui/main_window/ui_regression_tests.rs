@@ -38,6 +38,51 @@ pub(super) fn prompt_test_state() -> (WndState, crate::profile::App) {
 }
 
 #[test]
+fn login_stays_hidden_only_with_a_tray_and_manual_launch_restores_the_window() {
+    use crate::gui::{Launch, window_state};
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, IsZoomed, WS_CHILD};
+
+    let parent = TestWindow::new();
+    let (state, _) = prompt_test_state();
+    for saved in [None, Some(false), Some(true)] {
+        if let Some(maximized) = saved {
+            let mut settings = state.app.settings.borrow_mut();
+            settings.window_w = 640;
+            settings.window_h = 400;
+            settings.window_maximized = maximized;
+        }
+        for (launch, tray, visible) in [
+            (Launch::SignIn, true, false),
+            (Launch::SignIn, false, true),
+            (Launch::Default, true, true),
+            (Launch::Show, true, true),
+        ] {
+            unsafe {
+                // Inspect the child's own visible bit under a permanently hidden parent.
+                let hwnd = CreateWindowExW(
+                    WINDOW_EX_STYLE(0), w!("STATIC"), w!("AskWall startup"),
+                    WS_OVERLAPPEDWINDOW | WS_CHILD, 0, 0, 300, 200,
+                    parent.0, HMENU::default(), None, None,
+                );
+                assert_ne!(hwnd.0, 0);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, &state as *const _ as isize);
+                present_on_launch(hwnd, launch, tray);
+                let shown = || GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0;
+                assert_eq!(shown(), visible, "{launch:?}, tray={tray}, saved={saved:?}");
+                if !visible {
+                    window_state::show(hwnd);
+                    assert!(shown());
+                }
+                assert_eq!(IsZoomed(hwnd).as_bool(), saved == Some(true));
+                assert!(!IsWindowVisible(parent.0).as_bool());
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                DestroyWindow(hwnd).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
 fn startup_file_checks_match_the_serial_policy_and_order() {
     let (_, item) = prompt_test_state();
     let mut apps = Vec::new();
